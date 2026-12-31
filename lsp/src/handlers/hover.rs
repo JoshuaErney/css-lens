@@ -53,7 +53,7 @@ pub fn hover(id: RequestId, params: HoverParams, state: &ServerState, maps: &Css
         // animation-name value hover
         if let (Some(name), StyleContext::PropertyValue { property, .. }) = (word.as_deref(), style_context(text, pos)) {
             if property == "animation-name" {
-                if let Some(info) = state.css.keyframes.get(name).and_then(|defs| defs.last()) {
+                if let Some(info) = maps.keyframes.get(name).and_then(|defs| defs.last()) {
                     return markdown(
                         id,
                         format!("**@keyframes {name}** — {}:{}", info.source_file, info.definition_line + 1),
