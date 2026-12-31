@@ -254,6 +254,25 @@ fn css_save_publishes_duplicates_and_unused_hints_together() {
 }
 
 #[test]
+fn closing_a_stylesheet_keeps_its_diagnostics() {
+    let ws = TempWorkspace::new();
+    let css_text = ".btn { color: red; }\n.btn { color: blue; }";
+    ws.write("a.css", css_text);
+    let mut state = ws.server();
+    let css = ws.uri("a.css");
+    state.initial_notifications();
+
+    open(&mut state, &css, css_text);
+    let out = close(&mut state, &css);
+    assert_eq!(published(&out, &css), None);
+
+    // Closing an HTML page still clears that page's own diagnostics.
+    let page = ws.uri("page.html");
+    open(&mut state, &page, r#"<div class="nope">"#);
+    assert_eq!(published(&close(&mut state, &page), &page), Some(vec![]));
+}
+
+#[test]
 fn saving_a_css_file_does_not_duplicate_imported_selectors() {
     let ws = TempWorkspace::new();
     ws.write("main.css", "@import \"base.css\";\n.main { color: red; }")

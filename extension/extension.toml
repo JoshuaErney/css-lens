@@ -8,4 +8,4 @@ repository = "https://github.com/joshuaerney/css-lens"
 
 [language_servers.css-lens]
 name = "CSS Lens LSP"
-languages = ["HTML"]
+languages = ["HTML", "CSS"]

@@ -84,7 +84,7 @@ Hovering a class name in `class="..."`, an ID in `id="..."`, or a variable name 
 
 ## How it works
 
-The LSP server is a plain Rust binary that speaks the [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) over stdio. It is downloaded automatically by the Zed extension at install time — you do not need to install it manually.
+The LSP server is a plain Rust binary that speaks the [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) over stdio. It is downloaded automatically by the Zed extension at install time — you do not need to install it manually — and runs alongside Zed's built-in servers for HTML and CSS files. When GitHub can't be reached, the most recently downloaded version is used.
 
 On startup it walks every `.css` file in the workspace, parses all selectors and custom properties into an in-memory map, and indexes class/ID usage across workspace HTML files and class references in `.js` files. File changes are picked up incrementally via `workspace/didChangeWatchedFiles` and editor buffer updates — only the changed file is re-parsed, so typing never triggers a full workspace scan. Diagnostics for open HTML files are pushed automatically whenever the CSS map changes.
 

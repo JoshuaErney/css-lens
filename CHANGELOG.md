@@ -11,6 +11,14 @@ Format: [Semantic Versioning](https://semver.org) — `MAJOR.MINOR.PATCH`
 ## [Unreleased]
 
 ### Added
+- **CSS files** — the extension now attaches the language server to CSS
+  buffers as well as HTML, so the CSS-side features (custom property hover,
+  rename from a selector, document symbols, usage code lenses, and the "Remove
+  unused rule" quick fix) are reachable in Zed
+- **Offline start** — if GitHub can't be reached or the download fails, the
+  newest already-installed version of the server is used instead of failing to
+  start; within a session the resolved binary is reused without another GitHub
+  request, and older versions are removed after an update
 - **Diagnostic codes** — every diagnostic carries a stable code
   (`unknown-class`, `unknown-id`, `duplicate-class`, `duplicate-selector`,
   `unused-selector`), and quick fixes match on the code instead of the message
@@ -73,6 +81,11 @@ Format: [Semantic Versioning](https://semver.org) — `MAJOR.MINOR.PATCH`
   class" quick fix is still offered
 - **Root-relative stylesheet links** — `href="/css/site.css"` now resolves
   against the workspace root instead of being ignored
+- **Fallback release tag** — the tag tried when the latest-release lookup fails
+  is now taken from the extension's own version instead of a hardcoded
+  `v0.11.0` that had to be bumped by hand
+- **Closing a stylesheet cleared its diagnostics** — duplicate and
+  unused-selector diagnostics now stay when a CSS buffer is closed
 - **"Remove unused rule" could edit another file** — a rule with the same name
   on the same line number of another stylesheet could be targeted; only rules in
   the requesting file are removed now
