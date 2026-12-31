@@ -16,7 +16,7 @@ It scans every `.css` file in your workspace and wires up a full set of HTML aut
 - **ID completions** — typing inside `id="..."` suggests ID selectors; suggestions stop once a value is present (IDs are single-value)
 - **CSS variable completions** — typing `--` inside `style="..."` suggests custom properties (`--primary-color`, etc.) found in your CSS
 - **Property and value completions** — typing inside `style="..."` suggests CSS property names and keyword values (e.g. `display: flex`)
-- **Animation name completions** — when the cursor is in an `animation-name:` value inside `style=""`, suggests every `@keyframes` name defined in your CSS
+- **Animation name completions** — when the cursor is in an `animation-name:` value inside `style=""`, suggests the `@keyframes` names from the stylesheets the page links (or from every stylesheet when it links none)
 
 ### Hover Tooltips
 
@@ -30,7 +30,7 @@ Hovering a class name in `class="..."`, an ID in `id="..."`, or a variable name 
 - **Color values** — hex, `rgb()`, and `hsl()` values in the rule's properties are shown inline
 - The **full property block** in a syntax-highlighted code fence
 - **All definitions** listed when the same name is defined in multiple files
-- **Declared value** of a CSS custom property when hovering a `--variable-name` in `style=""` — every definition is listed with its rule and location (e.g. `:root` and a `[data-theme="dark"]` override)
+- **Declared value** of a CSS custom property when hovering a `--variable-name` in `style=""` — every definition is listed with its rule and location (e.g. `:root` and a `[data-theme="dark"]` override); on a page that links stylesheets, only their definitions (and the page's `<style>` blocks) are shown
 - **CSS custom property hover in `.css` files** — hovering `--variable-name` directly inside a CSS file shows its declared value, not just in HTML attributes
 
 ### Diagnostics
