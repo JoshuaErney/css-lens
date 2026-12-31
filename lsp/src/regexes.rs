@@ -6,21 +6,6 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-pub fn pseudo_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"::?[a-zA-Z][a-zA-Z0-9_-]*(?:\([^)]*\))?").unwrap())
-}
-
-pub fn class_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\.[a-zA-Z][a-zA-Z0-9_-]*").unwrap())
-}
-
-pub fn id_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"#[a-zA-Z][a-zA-Z0-9_-]*").unwrap())
-}
-
 // The attribute regexes require whitespace (or the start of the text) before
 // the name: `\b` alone would also match the tail of `data-id`, `data-class`,
 // or `data-style`, since `-` is a word boundary. Group 1 is the opening quote;
@@ -79,16 +64,6 @@ pub fn style_block_re() -> &'static Regex {
 pub fn keyframes_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?i)@keyframes\s+([a-zA-Z_-][a-zA-Z0-9_-]*)").unwrap())
-}
-
-pub fn attr_selector_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\[[^\]]*\]").unwrap())
-}
-
-pub fn element_type_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\b[a-zA-Z][a-zA-Z0-9]*\b").unwrap())
 }
 
 pub fn js_classlist_re() -> &'static Regex {

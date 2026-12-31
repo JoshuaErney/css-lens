@@ -372,6 +372,32 @@ fn hover_shows_definition_details() {
 }
 
 #[test]
+fn hover_specificity_uses_the_selector_naming_the_class() {
+    let ws = TempWorkspace::new();
+    ws.write("a.css", ".x, #main .btn:hover { color: red; }");
+    let mut state = ws.server();
+    let page = ws.uri("page.html");
+    open(&mut state, &page, r#"<div class="btn">"#);
+
+    let result = request(&state, "textDocument/hover", at(&page, 0, 13));
+    let value = result["contents"]["value"].as_str().unwrap();
+    assert!(value.contains("Specificity: `(1,2,0)`"), "{value}");
+}
+
+#[test]
+fn attribute_selector_values_are_not_classes() {
+    let ws = TempWorkspace::new();
+    ws.write("a.css", "a[href$=\".pdf\"] { color: red; }\n[data-id='#row'] { }");
+    let mut state = ws.server();
+    assert!(state.css.classes.is_empty());
+
+    // So a page using `pdf` as a class is told it is undefined.
+    let page = ws.uri("page.html");
+    let out = open(&mut state, &page, r#"<a class="pdf">"#);
+    assert_eq!(messages(&published(&out, &page).unwrap()), ["Unknown CSS class 'pdf'"]);
+}
+
+#[test]
 fn definition_jumps_to_selector() {
     let ws = TempWorkspace::new();
     ws.write("a.css", "\n\n#hero { color: red; }");

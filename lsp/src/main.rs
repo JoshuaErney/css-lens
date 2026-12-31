@@ -6,6 +6,7 @@ mod html;
 mod js;
 mod model;
 mod regexes;
+mod selector;
 mod server;
 mod workspace;
 
