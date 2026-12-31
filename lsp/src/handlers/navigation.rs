@@ -8,7 +8,12 @@ use crate::model::{line_start, CssIndex};
 use crate::server::ServerState;
 use crate::workspace::workspace_html_refs;
 
-pub fn definition(id: RequestId, params: GotoDefinitionParams, state: &ServerState, maps: &CssIndex) -> Response {
+pub fn definition(
+    id: RequestId,
+    params: GotoDefinitionParams,
+    state: &ServerState,
+    maps: &CssIndex,
+) -> Response {
     let uri = &params.text_document_position_params.text_document.uri;
     let pos = params.text_document_position_params.position;
 
@@ -21,7 +26,8 @@ pub fn definition(id: RequestId, params: GotoDefinitionParams, state: &ServerSta
     if in_style_attribute(text, pos) {
         if let StyleContext::PropertyValue { property, .. } = style_context(text, pos) {
             if property == "animation-name" {
-                let name = cursor_context(text, pos).and_then(|(_, line, col)| word_at_ctx(line, col));
+                let name =
+                    cursor_context(text, pos).and_then(|(_, line, col)| word_at_ctx(line, col));
                 let loc = name
                     .and_then(|n| maps.keyframes.get(&n)?.last())
                     .and_then(|info| {
@@ -33,7 +39,8 @@ pub fn definition(id: RequestId, params: GotoDefinitionParams, state: &ServerSta
                 if let Some(loc) = loc {
                     return Response::new_ok(
                         id,
-                        serde_json::to_value(GotoDefinitionResponse::Scalar(loc)).unwrap_or(json!(null)),
+                        serde_json::to_value(GotoDefinitionResponse::Scalar(loc))
+                            .unwrap_or(json!(null)),
                     );
                 }
             }
@@ -65,8 +72,7 @@ pub fn definition(id: RequestId, params: GotoDefinitionParams, state: &ServerSta
         0 => json!(null),
         1 => serde_json::to_value(GotoDefinitionResponse::Scalar(locations.remove(0)))
             .unwrap_or(json!(null)),
-        _ => serde_json::to_value(GotoDefinitionResponse::Array(locations))
-            .unwrap_or(json!(null)),
+        _ => serde_json::to_value(GotoDefinitionResponse::Array(locations)).unwrap_or(json!(null)),
     };
     Response::new_ok(id, result)
 }

@@ -1,7 +1,7 @@
 use lsp_server::{RequestId, Response};
 use lsp_types::{
-    CodeLens, CodeLensParams, Command, DocumentSymbolParams, DocumentSymbolResponse, Location, SymbolInformation,
-    SymbolKind, Url, WorkspaceSymbolParams,
+    CodeLens, CodeLensParams, Command, DocumentSymbolParams, DocumentSymbolResponse, Location,
+    SymbolInformation, SymbolKind, Url, WorkspaceSymbolParams,
 };
 use serde_json::json;
 
@@ -15,7 +15,11 @@ fn css_source_path(uri: &Url) -> Option<String> {
     is_css_path(&path).then(|| path.to_string_lossy().into_owned())
 }
 
-pub fn document_symbol(id: RequestId, params: DocumentSymbolParams, state: &ServerState) -> Response {
+pub fn document_symbol(
+    id: RequestId,
+    params: DocumentSymbolParams,
+    state: &ServerState,
+) -> Response {
     let uri = &params.text_document.uri;
     // Only CSS files get outline symbols from class_map.
     let source_path = match css_source_path(uri) {
@@ -41,9 +45,9 @@ pub fn document_symbol(id: RequestId, params: DocumentSymbolParams, state: &Serv
                 deprecated: None,
                 container_name: match (&info.media_query, &info.layer) {
                     (Some(mq), Some(l)) => Some(format!("{mq} • @layer {l}")),
-                    (Some(mq), None)    => Some(mq.clone()),
-                    (None,     Some(l)) => Some(format!("@layer {l}")),
-                    (None,     None)    => None,
+                    (Some(mq), None) => Some(mq.clone()),
+                    (None, Some(l)) => Some(format!("@layer {l}")),
+                    (None, None) => None,
                 },
             });
         }
@@ -56,7 +60,11 @@ pub fn document_symbol(id: RequestId, params: DocumentSymbolParams, state: &Serv
     )
 }
 
-pub fn workspace_symbol(id: RequestId, params: WorkspaceSymbolParams, state: &ServerState) -> Response {
+pub fn workspace_symbol(
+    id: RequestId,
+    params: WorkspaceSymbolParams,
+    state: &ServerState,
+) -> Response {
     let query = params.query.to_lowercase();
     let mut symbols: Vec<SymbolInformation> = Vec::new();
 
@@ -86,9 +94,16 @@ pub fn workspace_symbol(id: RequestId, params: WorkspaceSymbolParams, state: &Se
     }
 
     symbols.sort_by(|a, b| {
-        a.name.cmp(&b.name)
+        a.name
+            .cmp(&b.name)
             .then(a.container_name.cmp(&b.container_name))
-            .then(a.location.range.start.line.cmp(&b.location.range.start.line))
+            .then(
+                a.location
+                    .range
+                    .start
+                    .line
+                    .cmp(&b.location.range.start.line),
+            )
     });
     Response::new_ok(id, serde_json::to_value(symbols).unwrap_or(json!([])))
 }

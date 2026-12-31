@@ -112,7 +112,7 @@ fn last_unquoted_semicolon(s: &str) -> Option<usize> {
                 '\'' | '"' => in_quote = Some(c),
                 ';' => last_semi = Some(i),
                 _ => {}
-            }
+            },
         }
     }
     last_semi
@@ -145,13 +145,16 @@ pub fn style_context(text: &str, pos: Position) -> StyleContext {
     };
 
     match active.find(':') {
-        None => {
-            StyleContext::PropertyName { prefix: extract_prefix(active) }
-        }
+        None => StyleContext::PropertyName {
+            prefix: extract_prefix(active),
+        },
         Some(colon) => {
             let property = active[..colon].trim().to_lowercase();
             let value_part = &active[colon + 1..];
-            StyleContext::PropertyValue { property, prefix: extract_prefix(value_part) }
+            StyleContext::PropertyValue {
+                property,
+                prefix: extract_prefix(value_part),
+            }
         }
     }
 }
@@ -214,7 +217,11 @@ fn extract_prefix(s: &str) -> String {
 
 pub fn build_insert_text(name: &str, line: &str, col: usize) -> String {
     let bytes = line.as_bytes();
-    let before_char = if col > 0 { bytes.get(col - 1).copied() } else { None };
+    let before_char = if col > 0 {
+        bytes.get(col - 1).copied()
+    } else {
+        None
+    };
     let after_char = bytes.get(col).copied();
     let needs_space_before = before_char.is_some_and(is_ident_byte);
     let needs_space_after = after_char.is_some_and(is_ident_byte);
@@ -256,7 +263,9 @@ pub fn is_ident_byte(b: u8) -> bool {
 /// Guards rename and code-action inputs against CSS syntax injection.
 /// Per CSS Syntax Level 3, identifiers cannot start with an unescaped digit.
 pub fn is_valid_css_ident(s: &str) -> bool {
-    if s.is_empty() { return false; }
+    if s.is_empty() {
+        return false;
+    }
     let bytes = s.as_bytes();
     !bytes[0].is_ascii_digit()
         && bytes

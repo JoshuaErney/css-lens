@@ -28,11 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let capabilities = ServerCapabilities {
         text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::FULL)),
         completion_provider: Some(CompletionOptions {
-            trigger_characters: Some(vec![
-                " ".to_string(),
-                "\"".to_string(),
-                "'".to_string(),
-            ]),
+            trigger_characters: Some(vec![" ".to_string(), "\"".to_string(), "'".to_string()]),
             resolve_provider: Some(false),
             ..Default::default()
         }),
@@ -43,7 +39,9 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
         document_symbol_provider: Some(OneOf::Left(true)),
         workspace_symbol_provider: Some(OneOf::Left(true)),
-        code_lens_provider: Some(CodeLensOptions { resolve_provider: Some(false) }),
+        code_lens_provider: Some(CodeLensOptions {
+            resolve_provider: Some(false),
+        }),
         ..Default::default()
     };
 
@@ -57,7 +55,10 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .and_then(|folder| folder.uri.to_file_path().ok())
         .or_else(|| {
             #[allow(deprecated)]
-            init_params.root_uri.as_ref().and_then(|u| u.to_file_path().ok())
+            init_params
+                .root_uri
+                .as_ref()
+                .and_then(|u| u.to_file_path().ok())
         });
 
     let mut state = ServerState::new(root_path);
@@ -90,11 +91,13 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             ),
         }],
     };
-    connection.sender.send(Message::Request(lsp_server::Request {
-        id: RequestId::from(0i32),
-        method: "client/registerCapability".to_string(),
-        params: serde_json::to_value(register_params).unwrap_or(json!({})),
-    }))?;
+    connection
+        .sender
+        .send(Message::Request(lsp_server::Request {
+            id: RequestId::from(0i32),
+            method: "client/registerCapability".to_string(),
+            params: serde_json::to_value(register_params).unwrap_or(json!({})),
+        }))?;
 
     for n in state.initial_notifications() {
         connection.sender.send(Message::Notification(n))?;
@@ -106,7 +109,9 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 if connection.handle_shutdown(&req)? {
                     break;
                 }
-                connection.sender.send(Message::Response(state.handle_request(req)))?;
+                connection
+                    .sender
+                    .send(Message::Response(state.handle_request(req)))?;
             }
             Message::Notification(notif) => {
                 for n in state.handle_notification(&notif.method, notif.params) {

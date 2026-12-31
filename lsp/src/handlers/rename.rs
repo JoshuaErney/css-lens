@@ -9,7 +9,9 @@ use serde_json::json;
 
 use super::attr_key_at;
 use crate::css::{is_css_path, selector_occurrences};
-use crate::cursor::{byte_offset_to_position, is_valid_css_ident, position_to_byte_offset, word_at};
+use crate::cursor::{
+    byte_offset_to_position, is_valid_css_ident, position_to_byte_offset, word_at,
+};
 use crate::html::{html_selector_refs, style_block_ranges};
 use crate::js::js_rename_ranges;
 use crate::server::ServerState;
@@ -41,16 +43,21 @@ struct RenameEdits<'a> {
 
 impl RenameEdits<'_> {
     /// Replaces each byte range of `text` (the contents of `uri`) with the new name.
-    fn add_ranges(&mut self, uri: &Url, text: &str, ranges: impl IntoIterator<Item = Range<usize>>) {
+    fn add_ranges(
+        &mut self,
+        uri: &Url,
+        text: &str,
+        ranges: impl IntoIterator<Item = Range<usize>>,
+    ) {
         for r in ranges {
             let range = lsp_types::Range {
                 start: byte_offset_to_position(text, r.start),
                 end: byte_offset_to_position(text, r.end),
             };
-            self.changes
-                .entry(uri.clone())
-                .or_default()
-                .push(TextEdit { range, new_text: self.new_name.to_string() });
+            self.changes.entry(uri.clone()).or_default().push(TextEdit {
+                range,
+                new_text: self.new_name.to_string(),
+            });
         }
     }
 }
@@ -73,13 +80,17 @@ pub fn rename(id: RequestId, params: RenameParams, state: &ServerState) -> Respo
         None => return Response::new_ok(id, json!(null)),
     };
 
-    let lookup_key = match attr_key_at(text, pos).or_else(|| css_selector_at_cursor(uri, text, pos)) {
+    let lookup_key = match attr_key_at(text, pos).or_else(|| css_selector_at_cursor(uri, text, pos))
+    {
         Some(k) => k,
         None => return Response::new_ok(id, json!(null)),
     };
     let bare = lookup_key.strip_prefix('#').unwrap_or(&lookup_key);
 
-    let mut edits = RenameEdits { new_name, changes: HashMap::new() };
+    let mut edits = RenameEdits {
+        new_name,
+        changes: HashMap::new(),
+    };
 
     // Stylesheets: every file that uses the name in a selector, plus the
     // requesting file when it is one. Open buffers win over the file on disk.
@@ -97,7 +108,9 @@ pub fn rename(id: RequestId, params: RenameParams, state: &ServerState) -> Respo
         }
     }
     for path in css_paths {
-        let Ok(css_uri) = Url::from_file_path(&path) else { continue };
+        let Ok(css_uri) = Url::from_file_path(&path) else {
+            continue;
+        };
         let content = match state.documents.get(&css_uri) {
             Some(t) => t.clone(),
             None => match fs::read_to_string(&path) {
@@ -105,7 +118,11 @@ pub fn rename(id: RequestId, params: RenameParams, state: &ServerState) -> Respo
                 Err(_) => continue,
             },
         };
-        edits.add_ranges(&css_uri, &content, selector_occurrences(&content, &lookup_key));
+        edits.add_ranges(
+            &css_uri,
+            &content,
+            selector_occurrences(&content, &lookup_key),
+        );
     }
 
     // HTML: class/id attribute tokens and selectors in inline <style> blocks.
@@ -114,19 +131,34 @@ pub fn rename(id: RequestId, params: RenameParams, state: &ServerState) -> Respo
         for r in html_selector_refs(html) {
             if r.key() == lookup_key {
                 let range = lsp_types::Range {
-                    start: Position { line: r.line, character: r.col_start },
-                    end: Position { line: r.line, character: r.col_end },
+                    start: Position {
+                        line: r.line,
+                        character: r.col_start,
+                    },
+                    end: Position {
+                        line: r.line,
+                        character: r.col_end,
+                    },
                 };
                 edits
                     .changes
                     .entry(html_uri.clone())
                     .or_default()
-                    .push(TextEdit { range, new_text: new_name.clone() });
+                    .push(TextEdit {
+                        range,
+                        new_text: new_name.clone(),
+                    });
             }
         }
         for block in style_block_ranges(html) {
             let in_block = selector_occurrences(&html[block.clone()], &lookup_key);
-            edits.add_ranges(html_uri, html, in_block.into_iter().map(|r| r.start + block.start..r.end + block.start));
+            edits.add_ranges(
+                html_uri,
+                html,
+                in_block
+                    .into_iter()
+                    .map(|r| r.start + block.start..r.end + block.start),
+            );
         }
     });
 
@@ -140,6 +172,9 @@ pub fn rename(id: RequestId, params: RenameParams, state: &ServerState) -> Respo
         edits.changes.clear();
     }
 
-    let edit = WorkspaceEdit { changes: Some(edits.changes), ..Default::default() };
+    let edit = WorkspaceEdit {
+        changes: Some(edits.changes),
+        ..Default::default()
+    };
     Response::new_ok(id, serde_json::to_value(edit).unwrap_or(json!(null)))
 }

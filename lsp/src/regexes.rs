@@ -69,15 +69,16 @@ pub fn keyframes_re() -> &'static Regex {
 pub fn js_classlist_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r#"classList\s*\.\s*(?:add|remove|toggle|contains|replace)\s*\(\s*["']([^"']+)["']"#).unwrap()
+        Regex::new(
+            r#"classList\s*\.\s*(?:add|remove|toggle|contains|replace)\s*\(\s*["']([^"']+)["']"#,
+        )
+        .unwrap()
     })
 }
 
 pub fn js_gebc_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r#"getElementsByClassName\s*\(\s*["']([^"']+)["']"#).unwrap()
-    })
+    RE.get_or_init(|| Regex::new(r#"getElementsByClassName\s*\(\s*["']([^"']+)["']"#).unwrap())
 }
 
 pub fn js_get_by_id_re() -> &'static Regex {
@@ -87,7 +88,5 @@ pub fn js_get_by_id_re() -> &'static Regex {
 
 pub fn js_query_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r#"querySelector(?:All)?\s*\(\s*["']([^"']+)["']"#).unwrap()
-    })
+    RE.get_or_init(|| Regex::new(r#"querySelector(?:All)?\s*\(\s*["']([^"']+)["']"#).unwrap())
 }

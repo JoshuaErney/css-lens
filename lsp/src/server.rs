@@ -8,18 +8,24 @@ use std::path::{Path, PathBuf};
 use lsp_server::{ErrorCode, Notification, Request, RequestId, Response};
 use lsp_types::{
     CodeActionParams, CodeLensParams, CompletionParams, Diagnostic, DidChangeTextDocumentParams,
-    DidChangeWatchedFilesParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams, DocumentSymbolParams,
-    FileChangeType, GotoDefinitionParams, HoverParams, ReferenceParams, RenameParams, Url, WorkspaceSymbolParams,
+    DidChangeWatchedFilesParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
+    DocumentSymbolParams, FileChangeType, GotoDefinitionParams, HoverParams, ReferenceParams,
+    RenameParams, Url, WorkspaceSymbolParams,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::css::{is_css_path, reload_css_file, scan_directory};
-use crate::diagnostics::{all_html_diagnostics, diagnostics_for_css_duplicates, diagnostics_for_unused, publish_diagnostics};
+use crate::diagnostics::{
+    all_html_diagnostics, diagnostics_for_css_duplicates, diagnostics_for_unused,
+    publish_diagnostics,
+};
 use crate::handlers::{code_action, completion, hover, navigation, rename, symbols};
 use crate::html::{html_selector_refs, is_html_uri, PageScope};
 use crate::model::{CssIndex, DocumentMap};
-use crate::workspace::{has_extension, is_workspace_file, WorkspaceIndex, HTML_EXTENSIONS, JS_EXTENSIONS};
+use crate::workspace::{
+    has_extension, is_workspace_file, WorkspaceIndex, HTML_EXTENSIONS, JS_EXTENSIONS,
+};
 
 #[cfg(test)]
 mod tests;
@@ -91,20 +97,28 @@ impl ServerState {
             "textDocument/references" => with_params(id, params, |id, p: ReferenceParams| {
                 navigation::references(id, p, self)
             }),
-            "textDocument/rename" => with_params(id, params, |id, p: RenameParams| rename::rename(id, p, self)),
+            "textDocument/rename" => with_params(id, params, |id, p: RenameParams| {
+                rename::rename(id, p, self)
+            }),
             "textDocument/codeAction" => with_params(id, params, |id, p: CodeActionParams| {
                 code_action::code_action(id, p, self)
             }),
-            "textDocument/documentSymbol" => with_params(id, params, |id, p: DocumentSymbolParams| {
-                symbols::document_symbol(id, p, self)
-            }),
+            "textDocument/documentSymbol" => {
+                with_params(id, params, |id, p: DocumentSymbolParams| {
+                    symbols::document_symbol(id, p, self)
+                })
+            }
             "textDocument/codeLens" => with_params(id, params, |id, p: CodeLensParams| {
                 symbols::code_lens(id, p, self)
             }),
             "workspace/symbol" => with_params(id, params, |id, p: WorkspaceSymbolParams| {
                 symbols::workspace_symbol(id, p, self)
             }),
-            _ => Response::new_err(id, ErrorCode::MethodNotFound as i32, format!("method not found: {method}")),
+            _ => Response::new_err(
+                id,
+                ErrorCode::MethodNotFound as i32,
+                format!("method not found: {method}"),
+            ),
         }
     }
 
@@ -157,7 +171,10 @@ impl ServerState {
     /// open HTML page, its linked stylesheets plus inline `<style>` blocks;
     /// otherwise the global index.
     fn doc_maps(&self, uri: &Url) -> &CssIndex {
-        self.scopes.get(uri).and_then(PageScope::index).unwrap_or(&self.css)
+        self.scopes
+            .get(uri)
+            .and_then(PageScope::index)
+            .unwrap_or(&self.css)
     }
 
     /// Re-resolves the stylesheet scope of the open HTML page at `uri`. With
@@ -165,7 +182,9 @@ impl ServerState {
     /// are unchanged; pass false when the workspace CSS has changed.
     fn update_scope(&mut self, uri: &Url, reuse_links: bool) {
         let previous = self.scopes.remove(uri);
-        let (Some(text), Ok(path)) = (self.documents.get(uri), uri.to_file_path()) else { return };
+        let (Some(text), Ok(path)) = (self.documents.get(uri), uri.to_file_path()) else {
+            return;
+        };
         let previous = previous.filter(|_| reuse_links);
         let scope = PageScope::resolve(&self.css, &path, text, self.root.as_deref(), previous);
         self.scopes.insert(uri.clone(), scope);
@@ -200,9 +219,14 @@ impl ServerState {
     fn html_diagnostics(&self, uri: &Url) -> Option<Notification> {
         let text = self.documents.get(uri)?;
         let scope = self.scopes.get(uri);
-        let effective = scope.and_then(|s| s.linked_index.as_ref()).unwrap_or(&self.css);
+        let effective = scope
+            .and_then(|s| s.linked_index.as_ref())
+            .unwrap_or(&self.css);
         let unresolved = scope.map_or(&[][..], |s| &s.linked.unresolved[..]);
-        Some(publish_diagnostics(uri.clone(), all_html_diagnostics(text, uri, &effective.classes, unresolved)))
+        Some(publish_diagnostics(
+            uri.clone(),
+            all_html_diagnostics(text, uri, &effective.classes, unresolved),
+        ))
     }
 
     fn files_changed(&mut self, params: DidChangeWatchedFilesParams, out: &mut Vec<Notification>) {
@@ -211,12 +235,18 @@ impl ServerState {
         let mut html_changed = false;
 
         for change in params.changes {
-            let Ok(path) = change.uri.to_file_path() else { continue };
+            let Ok(path) = change.uri.to_file_path() else {
+                continue;
+            };
             if is_css_path(&path) {
                 css_changes.push((path, change.typ));
                 continue;
             }
-            if !self.root.as_deref().is_some_and(|root| is_workspace_file(root, &path)) {
+            if !self
+                .root
+                .as_deref()
+                .is_some_and(|root| is_workspace_file(root, &path))
+            {
                 continue;
             }
             if has_extension(&path, HTML_EXTENSIONS) {
@@ -239,7 +269,12 @@ impl ServerState {
             // Every open page's scope was filtered from the old index, and its
             // links may now resolve differently, so each is resolved again and
             // its diagnostics refreshed.
-            let pages: Vec<Url> = self.documents.keys().filter(|uri| is_html_uri(uri)).cloned().collect();
+            let pages: Vec<Url> = self
+                .documents
+                .keys()
+                .filter(|uri| is_html_uri(uri))
+                .cloned()
+                .collect();
             for uri in &pages {
                 self.update_scope(uri, false);
                 out.extend(self.html_diagnostics(uri));
@@ -267,7 +302,9 @@ impl ServerState {
             by_file.entry(info.source_path.clone()).or_default();
         }
         for path in also {
-            by_file.entry(path.to_string_lossy().into_owned()).or_default();
+            by_file
+                .entry(path.to_string_lossy().into_owned())
+                .or_default();
         }
         // Files that had diagnostics before must be cleared if they have none now.
         for path in self.published_css.keys() {
@@ -283,12 +320,19 @@ impl ServerState {
         let mut out = Vec::new();
         for (source_path, mut diags) in by_file {
             // A stable order makes the comparison with the last publish meaningful.
-            diags.sort_by(|a, b| (a.range.start.line, &a.message).cmp(&(b.range.start.line, &b.message)));
-            let unchanged = self.published_css.get(&source_path).map_or(diags.is_empty(), |last| *last == diags);
+            diags.sort_by(|a, b| {
+                (a.range.start.line, &a.message).cmp(&(b.range.start.line, &b.message))
+            });
+            let unchanged = self
+                .published_css
+                .get(&source_path)
+                .map_or(diags.is_empty(), |last| *last == diags);
             if unchanged && !force {
                 continue;
             }
-            let Ok(uri) = Url::from_file_path(Path::new(&source_path)) else { continue };
+            let Ok(uri) = Url::from_file_path(Path::new(&source_path)) else {
+                continue;
+            };
             out.push(publish_diagnostics(uri, diags.clone()));
             if diags.is_empty() {
                 self.published_css.remove(&source_path);

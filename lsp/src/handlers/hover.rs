@@ -51,12 +51,18 @@ pub fn hover(id: RequestId, params: HoverParams, state: &ServerState, maps: &Css
             }
         }
         // animation-name value hover
-        if let (Some(name), StyleContext::PropertyValue { property, .. }) = (word.as_deref(), style_context(text, pos)) {
+        if let (Some(name), StyleContext::PropertyValue { property, .. }) =
+            (word.as_deref(), style_context(text, pos))
+        {
             if property == "animation-name" {
                 if let Some(info) = maps.keyframes.get(name).and_then(|defs| defs.last()) {
                     return markdown(
                         id,
-                        format!("**@keyframes {name}** — {}:{}", info.source_file, info.definition_line + 1),
+                        format!(
+                            "**@keyframes {name}** — {}:{}",
+                            info.source_file,
+                            info.definition_line + 1
+                        ),
                     );
                 }
             }
@@ -113,7 +119,11 @@ pub fn hover(id: RequestId, params: HoverParams, state: &ServerState, maps: &Css
             info.properties,
         )
     } else {
-        let mut parts = vec![format!("**{}** — {} definitions\n", lookup_key, infos.len())];
+        let mut parts = vec![format!(
+            "**{}** — {} definitions\n",
+            lookup_key,
+            infos.len()
+        )];
         for (i, info) in infos.iter().enumerate() {
             let mq = info
                 .media_query
@@ -171,7 +181,10 @@ fn var_markdown(name: &str, defs: &[VarInfo]) -> String {
 
 fn markdown(id: RequestId, value: String) -> Response {
     let hover = Hover {
-        contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }),
+        contents: HoverContents::Markup(MarkupContent {
+            kind: MarkupKind::Markdown,
+            value,
+        }),
         range: None,
     };
     Response::new_ok(id, serde_json::to_value(hover).unwrap_or(json!(null)))
@@ -204,7 +217,8 @@ fn color_summary(properties: &str) -> String {
             order.push(v);
         }
     }
-    order.into_iter()
+    order
+        .into_iter()
         .map(|c| format!("`{c}`"))
         .collect::<Vec<_>>()
         .join(" ")

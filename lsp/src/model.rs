@@ -54,9 +54,17 @@ impl CssIndex {
     /// Paths of every file that contributed a selector, custom property or
     /// `@keyframes`.
     pub fn source_paths(&self) -> HashSet<&str> {
-        let classes = self.classes.values().flatten().map(|i| i.source_path.as_str());
+        let classes = self
+            .classes
+            .values()
+            .flatten()
+            .map(|i| i.source_path.as_str());
         let vars = self.vars.values().flatten().map(|i| i.source_path.as_str());
-        let keyframes = self.keyframes.values().flatten().map(|i| i.source_path.as_str());
+        let keyframes = self
+            .keyframes
+            .values()
+            .flatten()
+            .map(|i| i.source_path.as_str());
         classes.chain(vars).chain(keyframes).collect()
     }
 
@@ -87,7 +95,10 @@ fn remove_entries<T>(map: &mut HashMap<String, Vec<T>>, mut remove: impl FnMut(&
     map.retain(|_, infos| !infos.is_empty());
 }
 
-fn filter_entries<T: Clone>(map: &HashMap<String, Vec<T>>, mut keep: impl FnMut(&T) -> bool) -> HashMap<String, Vec<T>> {
+fn filter_entries<T: Clone>(
+    map: &HashMap<String, Vec<T>>,
+    mut keep: impl FnMut(&T) -> bool,
+) -> HashMap<String, Vec<T>> {
     map.iter()
         .filter_map(|(key, infos)| {
             let kept: Vec<T> = infos.iter().filter(|i| keep(i)).cloned().collect();
@@ -109,11 +120,18 @@ pub type KeyframesMap = HashMap<String, Vec<KeyframeInfo>>;
 
 /// Formats a class_map key for display: `btn` → `.btn`; `#hero` is unchanged.
 pub fn display_key(key: &str) -> String {
-    if key.starts_with('#') { key.to_string() } else { format!(".{key}") }
+    if key.starts_with('#') {
+        key.to_string()
+    } else {
+        format!(".{key}")
+    }
 }
 
 /// A zero-width range at the start of `line`, used to point at definitions.
 pub fn line_start(line: u32) -> Range {
     let pos = Position { line, character: 0 };
-    Range { start: pos, end: pos }
+    Range {
+        start: pos,
+        end: pos,
+    }
 }
