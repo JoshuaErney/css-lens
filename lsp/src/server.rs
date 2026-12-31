@@ -131,10 +131,13 @@ impl ServerState {
                     if let Some(path) = self.indexed_html_path(&uri) {
                         self.index.reload_html(&path);
                     }
+                    // An HTML page's diagnostics belong to its buffer, so they go
+                    // with it. A stylesheet keeps its duplicate and unused-selector
+                    // diagnostics, which describe the workspace, not the buffer.
                     if is_html_uri(&uri) {
                         out.extend(self.css_diagnostics(false, &[]));
+                        out.push(publish_diagnostics(uri, vec![]));
                     }
-                    out.push(publish_diagnostics(uri, vec![]));
                 }
             }
             "workspace/didChangeWatchedFiles" => {
