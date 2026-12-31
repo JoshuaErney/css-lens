@@ -49,20 +49,20 @@ pub fn is_workspace_file(root: &Path, path: &Path) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Workspace HTML scanning (references + rename)
+// Workspace file scanning (references + rename)
 // ---------------------------------------------------------------------------
 
-/// Visits every HTML file in the workspace, passing `(uri, text)` to `visitor`.
-/// Prefers the editor's in-memory buffer; falls back to disk for closed files.
-pub fn walk_html_files<F>(root: &Path, documents: &DocumentMap, mut visitor: F)
+/// Visits every workspace file with one of `extensions`, passing `(uri, text)`
+/// to `visitor`, then every open buffer with one of `extensions` that the walk
+/// did not reach (unsaved new files, or files outside the workspace).
+/// Open buffers are preferred over the file on disk.
+pub fn walk_files<F>(root: Option<&Path>, extensions: &[&str], documents: &DocumentMap, mut visitor: F)
 where
     F: FnMut(&Url, &str),
 {
-    for path in workspace_files(root, HTML_EXTENSIONS) {
-        let uri = match Url::from_file_path(&path) {
-            Ok(u) => u,
-            Err(_) => continue,
-        };
+    let mut visited: HashSet<Url> = HashSet::new();
+    for path in root.into_iter().flat_map(|root| workspace_files(root, extensions)) {
+        let Ok(uri) = Url::from_file_path(&path) else { continue };
         let owned_text;
         let text: &str = if let Some(t) = documents.get(&uri) {
             t.as_str()
@@ -73,6 +73,13 @@ where
             }
         };
         visitor(&uri, text);
+        visited.insert(uri);
+    }
+    for (uri, text) in documents {
+        let matches = uri.to_file_path().is_ok_and(|p| has_extension(&p, extensions));
+        if matches && !visited.contains(uri) {
+            visitor(uri, text);
+        }
     }
 }
 
@@ -80,7 +87,7 @@ where
 /// a class name (bare) or an ID value (`#`-prefixed key → bare in attribute).
 pub fn workspace_html_refs(
     lookup_key: &str,
-    root: &Path,
+    root: Option<&Path>,
     documents: &DocumentMap,
 ) -> Vec<Location> {
     let (bare, is_id) = match lookup_key.strip_prefix('#') {
@@ -88,7 +95,7 @@ pub fn workspace_html_refs(
         None => (lookup_key, false),
     };
     let mut locs = Vec::new();
-    walk_html_files(root, documents, |uri, text| {
+    walk_files(root, HTML_EXTENSIONS, documents, |uri, text| {
         for r in html_selector_refs(text) {
             if r.is_id == is_id && r.name == bare {
                 locs.push(Location {

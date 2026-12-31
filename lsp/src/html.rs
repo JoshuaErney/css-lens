@@ -10,6 +10,7 @@ use lsp_types::Url;
 use regex::Regex;
 
 use crate::css::{extract_imports, is_too_large, parse_css_content, Source};
+use crate::cursor::utf16_col;
 use crate::model::CssIndex;
 use crate::regexes::{class_attr_re, href_val_re, id_attr_re, link_tag_re, rel_stylesheet_re, style_block_re};
 
@@ -19,6 +20,7 @@ pub fn is_html_uri(uri: &Url) -> bool {
 }
 
 /// One class or ID token inside an HTML `class=""` / `id=""` attribute value.
+/// Columns are UTF-16 code units, as LSP positions require.
 pub struct SelectorRef {
     pub line: u32,
     pub col_start: u32,
@@ -66,8 +68,8 @@ fn collect_value_tokens(
             if tok_start < i {
                 refs.push(SelectorRef {
                     line: line_num,
-                    col_start: (value_start + tok_start) as u32,
-                    col_end: (value_start + i) as u32,
+                    col_start: utf16_col(line, value_start + tok_start),
+                    col_end: utf16_col(line, value_start + i),
                     name: value[tok_start..i].to_string(),
                     is_id,
                 });
@@ -78,8 +80,8 @@ fn collect_value_tokens(
     if tok_start < value.len() {
         refs.push(SelectorRef {
             line: line_num,
-            col_start: (value_start + tok_start) as u32,
-            col_end: (value_start + value.len()) as u32,
+            col_start: utf16_col(line, value_start + tok_start),
+            col_end: utf16_col(line, value_start + value.len()),
             name: value[tok_start..].to_string(),
             is_id,
         });
@@ -243,6 +245,14 @@ pub fn build_scoped_index(index: &CssIndex, reachable: &HashSet<PathBuf>) -> Opt
         return None;
     }
     Some(index.filtered(|source_path| is_reachable(source_path, reachable)))
+}
+
+/// Byte ranges of the contents of every `<style>...</style>` block.
+pub fn style_block_ranges(html_text: &str) -> Vec<std::ops::Range<usize>> {
+    style_block_re()
+        .captures_iter(html_text)
+        .filter_map(|cap| cap.get(1).map(|m| m.range()))
+        .collect()
 }
 
 /// Returns `(base_line, content)` for every `<style>...</style>` block in the

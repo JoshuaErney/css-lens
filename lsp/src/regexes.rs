@@ -105,9 +105,14 @@ pub fn js_gebc_re() -> &'static Regex {
     })
 }
 
+pub fn js_get_by_id_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"getElementById\s*\(\s*["']([^"']+)["']"#).unwrap())
+}
+
 pub fn js_query_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r#"querySelectorAll?\s*\(\s*["']([^"']+)["']"#).unwrap()
+        Regex::new(r#"querySelector(?:All)?\s*\(\s*["']([^"']+)["']"#).unwrap()
     })
 }

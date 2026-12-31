@@ -4,10 +4,12 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use lsp_types::FileChangeType;
 
+use crate::cursor::is_ident_byte;
 use crate::model::{ClassInfo, ClassMap, CssIndex, KeyframeInfo, KeyframesMap, VarInfo, VarMap};
 use crate::regexes::{class_re, id_re, import_re, keyframes_re};
 use crate::workspace::workspace_files;
@@ -367,6 +369,104 @@ fn byte_offset_to_line(content: &str, offset: usize) -> u32 {
 }
 
 // ---------------------------------------------------------------------------
+// Selector occurrences (rename)
+// ---------------------------------------------------------------------------
+
+/// Byte ranges of every occurrence of `key` (a class_map key: bare class name
+/// or `#`-prefixed ID) in the rule selectors of a stylesheet. Each range covers
+/// the name only, without its `.`/`#`.
+///
+/// Every rule is visited, including nested rules and rules inside `@media` and
+/// friends; at-rule preludes, declarations, strings, and comments are skipped.
+pub fn selector_occurrences(css: &str, key: &str) -> Vec<Range<usize>> {
+    let bytes = css.as_bytes();
+    let mut out = Vec::new();
+    let (mut seg_start, mut i) = (0usize, 0usize);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i = skip_comment(css, i);
+                continue;
+            }
+            b'"' | b'\'' => i = skip_string(bytes, i),
+            b';' | b'}' => seg_start = i + 1,
+            b'{' => {
+                let prelude = &css[seg_start..i];
+                if !prelude.trim_start().starts_with('@') {
+                    out.extend(occurrences_in_selector(prelude, key).into_iter().map(|r| r.start + seg_start..r.end + seg_start));
+                }
+                seg_start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Byte ranges of every occurrence of `key` in one selector (or selector list),
+/// skipping attribute selectors, strings, and comments. A name followed by more
+/// identifier characters (`.btn-primary` when renaming `.btn`) does not match.
+pub fn occurrences_in_selector(selector: &str, key: &str) -> Vec<Range<usize>> {
+    let (marker, name) = match key.strip_prefix('#') {
+        Some(bare) => (b'#', bare),
+        None => (b'.', key),
+    };
+    let bytes = selector.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i = skip_comment(selector, i);
+                continue;
+            }
+            b'"' | b'\'' => i = skip_string(bytes, i),
+            b'[' => {
+                // Attribute selector: values like `[href$=".pdf"]` are not classes.
+                while i < bytes.len() && bytes[i] != b']' {
+                    if matches!(bytes[i], b'"' | b'\'') {
+                        i = skip_string(bytes, i);
+                    }
+                    i += 1;
+                }
+            }
+            b'\\' => i += 1, // escaped character: never a selector marker
+            b if b == marker && selector[i + 1..].starts_with(name) => {
+                let end = i + 1 + name.len();
+                let continues = bytes.get(end).is_some_and(|&b| b >= 0x80 || b == b'\\' || is_ident_byte(b));
+                if !continues {
+                    out.push(i + 1..end);
+                    i = end;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Returns the index just past the `*/` closing the comment that opens at `i`.
+fn skip_comment(text: &str, i: usize) -> usize {
+    text[i + 2..].find("*/").map_or(text.len(), |end| i + 2 + end + 2)
+}
+
+/// Returns the index of the quote closing the string that opens at `i`.
+fn skip_string(bytes: &[u8], mut i: usize) -> usize {
+    let quote = bytes[i];
+    i += 1;
+    while i < bytes.len() && bytes[i] != quote {
+        if bytes[i] == b'\\' {
+            i += 1;
+        }
+        i += 1;
+    }
+    i
+}
+
+// ---------------------------------------------------------------------------
 // @keyframes
 // ---------------------------------------------------------------------------
 
@@ -539,6 +639,32 @@ mod tests {
     fn rule_extent_missing_line_returns_none() {
         let css = ".btn { color: red; }";
         assert_eq!(find_rule_extent(css, 5), None);
+    }
+
+    fn occurrences<'a>(css: &'a str, key: &str) -> Vec<&'a str> {
+        selector_occurrences(css, key).into_iter().map(|r| &css[r.start - 1..r.end]).collect()
+    }
+
+    #[test]
+    fn selector_occurrences_cover_every_rule_form() {
+        let css = ".btn-x .btn { color: red; }\n.a,\n.btn { }\n.btn, .btn:hover { }\n\
+                   @media (min-width: 1px) { .card .btn { } }\n.card { color: red; .btn { } &.btn { } }";
+        assert_eq!(selector_occurrences(css, "btn").len(), 7);
+        assert!(occurrences(css, "btn").iter().all(|o| *o == ".btn"));
+    }
+
+    #[test]
+    fn selector_occurrences_skip_non_selector_text() {
+        let css = "a[href$=\".btn\"] { content: \".btn\"; }\n/* .btn */ .x { }\n\
+                   @supports selector(.btn) { }\n.x { background: url(a.btn); }\n.b\\.btn { }";
+        assert!(selector_occurrences(css, "btn").is_empty());
+    }
+
+    #[test]
+    fn selector_occurrences_distinguish_classes_and_ids() {
+        let css = "#hero .hero { }";
+        assert_eq!(occurrences(css, "#hero"), ["#hero"]);
+        assert_eq!(occurrences(css, "hero"), [".hero"]);
     }
 
     fn parse_index(css: &str) -> CssIndex {

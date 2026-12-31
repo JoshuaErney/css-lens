@@ -26,6 +26,23 @@ Format: [Semantic Versioning](https://semver.org) — `MAJOR.MINOR.PATCH`
   refreshed when HTML is opened, edited, closed, or changed on disk, instead of
   only when a CSS or JS file is saved; only stylesheets whose diagnostics
   actually changed are re-published
+- **Rename missed most CSS occurrences** — only the first match on a rule's
+  first line was renamed, and a longer name earlier on the line (`.btn-x .btn`)
+  caused the rule to be skipped; rename now updates every selector that uses
+  the name, including later occurrences on a line, multi-line selector lists,
+  and nested rules, while skipping attribute values, strings, and comments
+- **Rename from CSS** — works from any line of a selector, not only the line a
+  rule starts on, and reads unsaved stylesheet buffers instead of the disk copy
+- **Rename skipped inline styles, JavaScript, and unsaved files** — selectors in
+  `<style>` blocks, JS references (`classList`, `getElementsByClassName`,
+  `getElementById`, `querySelector(All)`), and open HTML buffers not yet saved
+  to disk are now renamed; find-references also includes unsaved buffers
+- **UTF-16 columns** — HTML attribute ranges for rename, references, and
+  diagnostics were byte offsets, so they landed in the wrong place on lines with
+  non-ASCII text before the attribute
+- **`querySelector` was not recognized** — the pattern only matched
+  `querySelectorAll`, so classes used via `querySelector` got unused-selector
+  hints
 
 ## [0.11.0] — 2026-10-23
 
