@@ -8,8 +8,8 @@ use lsp_types::{Diagnostic, DiagnosticSeverity, Position, PublishDiagnosticsPara
 use serde_json::json;
 
 use crate::css::{parse_css_content, Source};
-use crate::html::{attr_value_extent, extract_style_blocks, html_selector_refs, is_html_uri};
-use crate::model::{display_key, line_start, ClassMap, CssIndex, DocumentMap};
+use crate::html::{attr_value_extent, extract_style_blocks, html_selector_refs};
+use crate::model::{display_key, line_start, ClassMap, CssIndex};
 use crate::regexes::class_attr_re;
 
 pub fn publish_diagnostics(uri: Url, diagnostics: Vec<Diagnostic>) -> lsp_server::Notification {
@@ -156,22 +156,43 @@ fn check_dup_tokens(
     }
 }
 
-/// Duplicate-selector warnings for every CSS file, keyed by source path: each
-/// definition of a name after the first one in the same file is flagged.
+/// Duplicate-selector warnings for every CSS file, keyed by source path.
+///
+/// A rule is a duplicate when an earlier rule in the same file has the same
+/// selector (ignoring whitespace) inside the same `@media`/`@supports` and
+/// `@layer` context. Rules that merely mention the same class — `.btn` and
+/// `.btn:hover`, or `.card .btn` — are distinct and never flagged.
 pub fn diagnostics_for_css_duplicates(class_map: &ClassMap) -> HashMap<String, Vec<Diagnostic>> {
-    let mut out: HashMap<String, Vec<Diagnostic>> = HashMap::new();
+    // A rule with several classes/IDs appears under each of their keys, so
+    // collect each rule once, identified by its file and line.
+    type RuleId<'a> = (&'a str, u32);
+    type RuleShape<'a> = (&'a str, String, Option<&'a str>, Option<&'a str>);
+    let mut rules: HashMap<RuleId, RuleShape> = HashMap::new();
+    for info in class_map.values().flatten() {
+        rules.entry((info.source_path.as_str(), info.definition_line)).or_insert_with(|| {
+            (
+                info.source_path.as_str(),
+                normalize_selector(&info.selector),
+                info.media_query.as_deref(),
+                info.layer.as_deref(),
+            )
+        });
+    }
 
-    for (name, infos) in class_map {
-        let mut seen_in: HashSet<&str> = HashSet::new();
-        for info in infos {
-            if seen_in.insert(info.source_path.as_str()) {
-                continue;
-            }
-            out.entry(info.source_path.clone()).or_default().push(Diagnostic {
-                range: line_start(info.definition_line),
+    let mut by_shape: HashMap<RuleShape, Vec<u32>> = HashMap::new();
+    for ((_, line), shape) in rules {
+        by_shape.entry(shape).or_default().push(line);
+    }
+
+    let mut out: HashMap<String, Vec<Diagnostic>> = HashMap::new();
+    for ((source_path, selector, _, _), mut lines) in by_shape {
+        lines.sort_unstable();
+        for line in lines.into_iter().skip(1) {
+            out.entry(source_path.to_string()).or_default().push(Diagnostic {
+                range: line_start(line),
                 severity: Some(DiagnosticSeverity::WARNING),
                 source: Some("css-lens".to_string()),
-                message: format!("'{}' is already defined earlier in this file", display_key(name)),
+                message: format!("'{selector}' is already defined earlier in this file"),
                 ..Default::default()
             });
         }
@@ -180,33 +201,19 @@ pub fn diagnostics_for_css_duplicates(class_map: &ClassMap) -> HashMap<String, V
     out
 }
 
-/// Returns hint-level diagnostics, keyed by CSS source path, for selectors that
-/// are not referenced in any currently-open HTML document nor in `js_refs`.
-/// They are intentionally soft — classes added by other means will appear unused.
-pub fn diagnostics_for_unused<'a>(
-    class_map: &ClassMap,
-    documents: &DocumentMap,
-    js_refs: impl IntoIterator<Item = &'a String>,
-) -> HashMap<String, Vec<Diagnostic>> {
-    // Collect all selectors used in open HTML documents.
-    let mut used: HashSet<String> = HashSet::new();
-    for (uri, text) in documents {
-        if !is_html_uri(uri) { continue; }
-        used.extend(html_selector_refs(text).iter().map(|r| r.key()));
-    }
+/// Collapses runs of whitespace so `.a  >\n.b` and `.a > .b` compare equal.
+fn normalize_selector(selector: &str) -> String {
+    selector.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 
-    // If no HTML files are open, don't emit any hints — we have no evidence.
-    if used.is_empty() { return HashMap::new(); }
-
-    // Suppress hints for classes/IDs referenced in vanilla JS (classList.add,
-    // querySelector, getElementsByClassName, etc.) so DOM manipulation in plain
-    // .js files doesn't produce false unused-selector warnings.
-    used.extend(js_refs.into_iter().cloned());
-
+/// Returns hint-level diagnostics, keyed by CSS source path, for selectors
+/// that `is_used` reports as unreferenced. They are intentionally soft —
+/// classes added by other means (templates, frameworks) will appear unused.
+pub fn diagnostics_for_unused(class_map: &ClassMap, is_used: impl Fn(&str) -> bool) -> HashMap<String, Vec<Diagnostic>> {
     let mut out: HashMap<String, Vec<Diagnostic>> = HashMap::new();
 
     for (name, infos) in class_map {
-        if used.contains(name) { continue; }
+        if is_used(name) { continue; }
         let display = display_key(name);
 
         for info in infos {
@@ -214,7 +221,7 @@ pub fn diagnostics_for_unused<'a>(
                 range: line_start(info.definition_line),
                 severity: Some(DiagnosticSeverity::HINT),
                 source: Some("css-lens".to_string()),
-                message: format!("'{display}' is not used in any open HTML file"),
+                message: format!("'{display}' is not used in any HTML file"),
                 ..Default::default()
             });
         }
