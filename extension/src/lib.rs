@@ -16,7 +16,11 @@ struct CssLens {
 }
 
 fn binary_name(platform: Os) -> &'static str {
-    if platform == Os::Windows { "css-lens.exe" } else { "css-lens" }
+    if platform == Os::Windows {
+        "css-lens.exe"
+    } else {
+        "css-lens"
+    }
 }
 
 fn target_triple(platform: Os, arch: Architecture) -> Result<&'static str> {
@@ -27,19 +31,29 @@ fn target_triple(platform: Os, arch: Architecture) -> Result<&'static str> {
         (Os::Linux, Architecture::X8664) => "x86_64-unknown-linux-gnu",
         (Os::Windows, Architecture::Aarch64) => "aarch64-pc-windows-msvc",
         (Os::Windows, Architecture::X8664) => "x86_64-pc-windows-msvc",
-        _ => return Err(format!("Unsupported platform/architecture combination: {platform:?}/{arch:?}")),
+        _ => {
+            return Err(format!(
+                "Unsupported platform/architecture combination: {platform:?}/{arch:?}"
+            ));
+        }
     })
 }
 
 /// Parses `"0.11.0"` (or `"v0.11.0"`) into comparable numbers; `None` if any
 /// part is not a number.
 fn parse_version(version: &str) -> Option<Vec<u64>> {
-    version.trim_start_matches('v').split('.').map(|part| part.parse().ok()).collect()
+    version
+        .trim_start_matches('v')
+        .split('.')
+        .map(|part| part.parse().ok())
+        .collect()
 }
 
 /// Directory names of the installed versions, newest first.
 fn installed_version_dirs() -> Vec<String> {
-    let Ok(entries) = fs::read_dir(".") else { return Vec::new() };
+    let Ok(entries) = fs::read_dir(".") else {
+        return Vec::new();
+    };
     let mut dirs: Vec<(Vec<u64>, String)> = entries
         .flatten()
         .filter_map(|entry| {
@@ -65,15 +79,26 @@ fn fetch_release() -> Result<GithubRelease> {
     // if the GitHub API returns 401 (a known Zed API bug for unauthenticated
     // calls). github_release_by_tag_name does not accept GithubReleaseOptions.
     let own_tag = concat!("v", env!("CARGO_PKG_VERSION"));
-    zed::latest_github_release(REPO, GithubReleaseOptions { require_assets: true, pre_release: false })
-        .or_else(|_| zed::github_release_by_tag_name(REPO, own_tag))
-        .map_err(|e| format!("Failed to fetch a css-lens release (tried latest and {own_tag}): {e}"))
+    zed::latest_github_release(
+        REPO,
+        GithubReleaseOptions {
+            require_assets: true,
+            pre_release: false,
+        },
+    )
+    .or_else(|_| zed::github_release_by_tag_name(REPO, own_tag))
+    .map_err(|e| format!("Failed to fetch a css-lens release (tried latest and {own_tag}): {e}"))
 }
 
 impl CssLens {
     /// Returns the path of a binary for the latest release, downloading it if
     /// it isn't installed yet.
-    fn install_latest(&self, language_server_id: &zed::LanguageServerId, platform: Os, arch: Architecture) -> Result<String> {
+    fn install_latest(
+        &self,
+        language_server_id: &zed::LanguageServerId,
+        platform: Os,
+        arch: Architecture,
+    ) -> Result<String> {
         let release = fetch_release()?;
         let target = target_triple(platform, arch)?;
         let version = &release.version;
@@ -91,9 +116,16 @@ impl CssLens {
             return Ok(binary_path);
         }
 
-        zed::set_language_server_installation_status(language_server_id, &LanguageServerInstallationStatus::Downloading);
-        zed::download_file(&asset.download_url, &binary_dir, DownloadedFileType::GzipTar)
-            .map_err(|e| format!("Failed to download '{asset_name}': {e}"))?;
+        zed::set_language_server_installation_status(
+            language_server_id,
+            &LanguageServerInstallationStatus::Downloading,
+        );
+        zed::download_file(
+            &asset.download_url,
+            &binary_dir,
+            DownloadedFileType::GzipTar,
+        )
+        .map_err(|e| format!("Failed to download '{asset_name}': {e}"))?;
 
         // Windows has no executable bit; the .exe extension is what makes it runnable.
         if platform != Os::Windows {
@@ -114,7 +146,9 @@ impl CssLens {
 
 impl zed::Extension for CssLens {
     fn new() -> Self {
-        CssLens { cached_binary_path: None }
+        CssLens {
+            cached_binary_path: None,
+        }
     }
 
     fn language_server_command(
@@ -122,7 +156,11 @@ impl zed::Extension for CssLens {
         language_server_id: &zed::LanguageServerId,
         _worktree: &zed::Worktree,
     ) -> Result<zed::Command> {
-        let command = |path: String| zed::Command { command: path, args: vec![], env: vec![] };
+        let command = |path: String| zed::Command {
+            command: path,
+            args: vec![],
+            env: vec![],
+        };
 
         // Within one Zed session, reuse the binary already resolved rather than
         // asking GitHub again each time the server starts (e.g. per worktree).
@@ -132,7 +170,10 @@ impl zed::Extension for CssLens {
             return Ok(command(path.clone()));
         }
 
-        zed::set_language_server_installation_status(language_server_id, &LanguageServerInstallationStatus::CheckingForUpdate);
+        zed::set_language_server_installation_status(
+            language_server_id,
+            &LanguageServerInstallationStatus::CheckingForUpdate,
+        );
         let (platform, arch) = zed::current_platform();
         let result = self
             .install_latest(language_server_id, platform, arch)
@@ -142,7 +183,10 @@ impl zed::Extension for CssLens {
 
         match result {
             Ok(path) => {
-                zed::set_language_server_installation_status(language_server_id, &LanguageServerInstallationStatus::None);
+                zed::set_language_server_installation_status(
+                    language_server_id,
+                    &LanguageServerInstallationStatus::None,
+                );
                 self.cached_binary_path = Some(path.clone());
                 Ok(command(path))
             }

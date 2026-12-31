@@ -21,7 +21,11 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
+
+      - name: Format
+        run: cargo fmt --check
+        working-directory: lsp
 
       - name: Test
         run: cargo test --locked
@@ -42,7 +46,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-wasip2
-          components: clippy
+          components: clippy, rustfmt
+
+      - name: Format
+        run: cargo fmt --check
+        working-directory: extension
 
       - name: Build
         run: cargo build --locked --target wasm32-wasip2
