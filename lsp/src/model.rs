@@ -30,7 +30,8 @@ pub struct VarInfo {
 
 /// CSS custom properties: `"--name"` → every declaration of it, in parse order.
 pub type VarMap = HashMap<String, Vec<VarInfo>>;
-/// Selector definitions keyed by bare class name (`btn`) or `#`-prefixed ID (`#hero`).
+/// Selector definitions by selector key: a bare class name (`btn`) or a
+/// `#`-prefixed ID (`#hero`).
 pub type ClassMap = HashMap<String, Vec<ClassInfo>>;
 pub type DocumentMap = HashMap<Url, String>;
 
@@ -118,7 +119,7 @@ pub struct KeyframeInfo {
 /// declaration wins in CSS, so lookups use the last entry.
 pub type KeyframesMap = HashMap<String, Vec<KeyframeInfo>>;
 
-/// Formats a class_map key for display: `btn` → `.btn`; `#hero` is unchanged.
+/// Formats a selector key for display: `btn` → `.btn`; `#hero` is unchanged.
 pub fn display_key(key: &str) -> String {
     if key.starts_with('#') {
         key.to_string()

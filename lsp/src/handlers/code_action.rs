@@ -1,20 +1,19 @@
-use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use lsp_server::{RequestId, Response};
 use lsp_types::{
-    CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, Position, Range, TextEdit,
-    Url, WorkspaceEdit,
+    CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, Diagnostic, Position, Range,
+    TextEdit, Url, WorkspaceEdit,
 };
 use serde_json::json;
 
 use crate::css::find_rule_extent;
 use crate::cursor::is_valid_css_ident;
-use crate::diagnostics::{has_code, UNKNOWN_CLASS, UNKNOWN_ID, UNUSED_SELECTOR};
-use crate::html::{is_reachable, linked_stylesheets};
-use crate::model::{display_key, ClassMap, DocumentMap};
+use crate::diagnostics::{diagnostic_key, has_code, UNKNOWN_CLASS, UNKNOWN_ID, UNUSED_SELECTOR};
+use crate::model::{display_key, ClassMap, CssIndex};
 use crate::server::ServerState;
+use crate::workspace::document_text;
 
 pub fn code_action(id: RequestId, params: CodeActionParams, state: &ServerState) -> Response {
     let class_map = &state.css.classes;
@@ -30,25 +29,27 @@ pub fn code_action(id: RequestId, params: CodeActionParams, state: &ServerState)
             continue;
         }
 
-        // Extract selector name from message: "Unknown CSS class 'foo'" or "Unknown CSS id 'bar'".
-        let msg = &diag.message;
         // Guard against CSS injection — only proceed if the name is a safe identifier.
-        let name = match extract_quoted(msg) {
-            Some(n) if is_valid_css_ident(&n) => n,
-            _ => continue,
+        let name = match selector_key(diag) {
+            Some(key) => key.trim_start_matches('#').to_string(),
+            None => continue,
+        };
+        if !is_valid_css_ident(&name) {
+            continue;
+        }
+
+        let linked = state
+            .page_scope(doc_uri)
+            .and_then(|s| s.linked_index.as_ref());
+        let Some(target_css) = find_target_css_file(doc_uri, class_map, linked) else {
+            continue;
+        };
+        let Ok(css_uri) = Url::from_file_path(&target_css) else {
+            continue;
         };
 
-        let target_css =
-            match find_target_css_file(doc_uri, class_map, documents, state.root.as_deref()) {
-                Some(p) => p,
-                None => continue,
-            };
-        let css_uri = match Url::from_file_path(&target_css) {
-            Ok(u) => u,
-            Err(_) => continue,
-        };
-
-        let css_content = fs::read_to_string(&target_css).unwrap_or_default();
+        // The open buffer, when there is one, so the rule lands at its real end.
+        let css_content = document_text(documents, &css_uri, &target_css).unwrap_or_default();
         let last_line = css_content.lines().count() as u32;
         let needs_newline = !css_content.ends_with('\n');
         let prefix = if is_id { "#" } else { "." };
@@ -107,12 +108,7 @@ pub fn code_action(id: RequestId, params: CodeActionParams, state: &ServerState)
         .filter(|d| has_code(d, UNUSED_SELECTOR))
     {
         hinted_lines.insert(d.range.start.line);
-        if let Some(display) = extract_quoted(&d.message) {
-            // class_map stores classes without '.' and IDs with '#'.
-            let key = match display.strip_prefix('.') {
-                Some(bare) => bare.to_string(),
-                None => display,
-            };
+        if let Some(key) = selector_key(d) {
             hint_keys.insert(key);
         }
     }
@@ -162,13 +158,8 @@ pub fn code_action(id: RequestId, params: CodeActionParams, state: &ServerState)
             };
             // Prefer the editor's live buffer so def_line stays in sync with
             // the WorkspaceEdit target even when the CSS file has unsaved edits.
-            let content = if let Some(t) = documents.get(&css_uri) {
-                t.clone()
-            } else {
-                match fs::read_to_string(css_path) {
-                    Ok(c) => c,
-                    Err(_) => continue,
-                }
+            let Some(content) = document_text(documents, &css_uri, css_path) else {
+                continue;
             };
             let (start_line, end_line) = match find_rule_extent(&content, *def_line) {
                 Some(e) => e,
@@ -226,6 +217,28 @@ pub fn code_action(id: RequestId, params: CodeActionParams, state: &ServerState)
     Response::new_ok(id, serde_json::to_value(actions).unwrap_or(json!([])))
 }
 
+/// The selector key (bare class name or `#`-prefixed ID) a diagnostic is
+/// about. It comes from the diagnostic's `data`; for clients that do not send
+/// `data` back, it is read from the message instead.
+fn selector_key(diag: &Diagnostic) -> Option<String> {
+    if let Some(key) = diagnostic_key(diag) {
+        return Some(key.to_string());
+    }
+    let quoted = extract_quoted(&diag.message)?;
+    if has_code(diag, UNKNOWN_ID) {
+        Some(format!("#{quoted}"))
+    } else if has_code(diag, UNUSED_SELECTOR) {
+        // Shown as `.btn` or `#hero`; class keys have no `.`.
+        Some(
+            quoted
+                .strip_prefix('.')
+                .map_or(quoted.clone(), str::to_string),
+        )
+    } else {
+        Some(quoted)
+    }
+}
+
 /// Extracts the first single-quoted token from a message like `"Unknown CSS class 'btn'"`.
 /// Using find twice (not rfind) ensures we always get the FIRST quoted span,
 /// so messages with multiple quoted tokens don't produce garbage extractions.
@@ -240,50 +253,34 @@ fn extract_quoted(msg: &str) -> Option<String> {
 
 /// Returns the CSS file path that is most likely the right target for a new
 /// rule. Preference order:
-///   1. A CSS file linked from the HTML and in the same directory
-///   2. Any CSS file linked from the HTML
-///   3. Any CSS file in the same directory (legacy fallback)
-///   4. Any known CSS file
+///   1. A stylesheet the page links (`linked`) in the page's directory
+///   2. Any stylesheet the page links
+///   3. Any stylesheet in the page's directory
+///   4. Any known stylesheet
+///
+/// Ties are broken by path, so the choice is stable between requests.
 fn find_target_css_file(
     doc_uri: &Url,
     class_map: &ClassMap,
-    documents: &DocumentMap,
-    root: Option<&Path>,
+    linked: Option<&CssIndex>,
 ) -> Option<PathBuf> {
     let html_path = doc_uri.to_file_path().ok()?;
-    let html_dir = html_path.parent()?.to_path_buf();
+    let html_dir = html_path.parent()?;
+    let paths = |classes: &ClassMap| -> BTreeSet<PathBuf> {
+        classes
+            .values()
+            .flatten()
+            .map(|i| PathBuf::from(&i.source_path))
+            .collect()
+    };
+    let in_dir = |p: &&PathBuf| p.parent() == Some(html_dir);
 
-    let css_paths: HashSet<&str> = class_map
-        .values()
-        .flat_map(|v| v.iter().map(|i| i.source_path.as_str()))
-        .collect();
-
-    // Prefer a CSS file this HTML explicitly links to.
-    if let Some(text) = documents.get(doc_uri) {
-        let reachable = linked_stylesheets(&html_path, text, root).reachable;
-        if !reachable.is_empty() {
-            for s in &css_paths {
-                let p = Path::new(s);
-                if p.parent() == Some(html_dir.as_path()) && is_reachable(s, &reachable) {
-                    return Some(p.to_path_buf());
-                }
-            }
-            for s in &css_paths {
-                if is_reachable(s, &reachable) {
-                    return Some(PathBuf::from(s));
-                }
-            }
+    if let Some(linked) = linked {
+        let linked = paths(&linked.classes);
+        if let Some(p) = linked.iter().find(in_dir).or(linked.iter().next()) {
+            return Some(p.clone());
         }
     }
-
-    // Fall back to same directory.
-    for s in &css_paths {
-        let p = Path::new(s);
-        if p.parent() == Some(html_dir.as_path()) {
-            return Some(p.to_path_buf());
-        }
-    }
-
-    // Last resort: any known CSS file.
-    css_paths.iter().next().map(PathBuf::from)
+    let all = paths(class_map);
+    all.iter().find(in_dir).or(all.iter().next()).cloned()
 }

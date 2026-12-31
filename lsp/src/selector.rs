@@ -87,7 +87,7 @@ fn matching_paren(bytes: &[u8], open: usize) -> usize {
     bytes.len()
 }
 
-/// The class_map keys a selector mentions: bare class names and `#`-prefixed
+/// The selector keys a selector mentions: bare class names and `#`-prefixed
 /// IDs, unescaped, in order, including those inside `:is()`, `:not()`, etc.
 /// Attribute values (`[href$=".pdf"]`), strings, and comments are ignored.
 pub fn selector_names(selector: &str) -> Vec<String> {

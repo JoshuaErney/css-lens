@@ -13,7 +13,7 @@ pub fn completion(
     id: RequestId,
     params: CompletionParams,
     state: &ServerState,
-    maps: &CssIndex,
+    scope: &CssIndex,
 ) -> Response {
     let uri = &params.text_document_position.text_document.uri;
     let pos = params.text_document_position.position;
@@ -23,34 +23,22 @@ pub fn completion(
         None => return Response::new_ok(id, json!(null)),
     };
 
-    // class="..." — offer class names
+    // class="..." — offer class names not already in the attribute
     if in_class_attribute(text, pos) {
         let (existing_classes, prefix) = completion_context(text, pos);
-        let prefix_lower = prefix.to_lowercase();
-        // Compute line/col once; build_insert_text no longer calls cursor_context
-        // per candidate (which was O(candidates × pos.line) work).
+        // Computed once, not per candidate.
         let (ins_line, ins_col) = cursor_context(text, pos)
             .map(|(_, l, c)| (l, c))
             .unwrap_or(("", 0));
-
-        let items = maps
+        let candidates = scope
             .classes
             .iter()
             .filter(|(name, _)| !name.starts_with('#'))
-            .filter(|(name, _)| {
-                let name_lower = name.to_lowercase();
-                !existing_classes.contains(&name_lower)
-                    && (prefix.is_empty() || name_lower.starts_with(&prefix_lower))
-            })
-            .map(|(name, infos)| CompletionItem {
-                label: name.clone(),
-                kind: Some(CompletionItemKind::CLASS),
-                detail: infos.first().map(|i| i.source_file.clone()),
-                insert_text: Some(build_insert_text(name, ins_line, ins_col)),
-                filter_text: Some(name.to_lowercase()),
-                ..Default::default()
-            })
-            .collect();
+            .filter(|(name, _)| !existing_classes.contains(&name.to_lowercase()))
+            .map(|(name, infos)| (name.as_str(), infos.first().map(|i| i.source_file.clone())));
+        let items = matching(candidates, &prefix, CompletionItemKind::CLASS, |name| {
+            build_insert_text(name, ins_line, ins_col)
+        });
         return respond(id, items);
     }
 
@@ -60,99 +48,71 @@ pub fn completion(
         if has_existing_value {
             return Response::new_ok(id, json!(null));
         }
-        let prefix_lower = prefix.to_lowercase();
-
-        let items = maps
-            .classes
-            .iter()
-            .filter_map(|(name, infos)| Some((name.strip_prefix('#')?, infos)))
-            .filter(|(bare, _)| prefix.is_empty() || bare.to_lowercase().starts_with(&prefix_lower))
-            .map(|(bare, infos)| CompletionItem {
-                label: bare.to_string(),
-                kind: Some(CompletionItemKind::VALUE),
-                detail: infos.first().map(|i| i.source_file.clone()),
-                insert_text: Some(bare.to_string()),
-                filter_text: Some(bare.to_lowercase()),
-                ..Default::default()
-            })
-            .collect();
-        return respond(id, items);
+        let candidates = scope.classes.iter().filter_map(|(name, infos)| {
+            Some((
+                name.strip_prefix('#')?,
+                infos.first().map(|i| i.source_file.clone()),
+            ))
+        });
+        return respond(
+            id,
+            matching(
+                candidates,
+                &prefix,
+                CompletionItemKind::VALUE,
+                str::to_string,
+            ),
+        );
     }
 
     // style="..." — property names, keyword values, CSS variables, and animation names
     if in_style_attribute(text, pos) {
         match style_context(text, pos) {
             StyleContext::PropertyName { prefix } => {
-                let prefix_lower = prefix.to_lowercase();
-                let items = css_property_completions()
-                    .iter()
-                    .filter(|name| {
-                        prefix.is_empty() || name.to_lowercase().starts_with(&prefix_lower)
-                    })
-                    .map(|name| CompletionItem {
-                        label: (*name).to_string(),
-                        kind: Some(CompletionItemKind::PROPERTY),
-                        insert_text: Some(format!("{name}: ")),
-                        filter_text: Some(name.to_lowercase()),
-                        ..Default::default()
-                    })
-                    .collect();
+                let candidates = css_property_completions().iter().map(|name| (*name, None));
+                let items = matching(candidates, &prefix, CompletionItemKind::PROPERTY, |name| {
+                    format!("{name}: ")
+                });
                 return respond(id, items);
             }
             StyleContext::PropertyValue { property, prefix } => {
-                let prefix_lower = prefix.to_lowercase();
                 // CSS variable completions inside any value (e.g. `color: var(--`)
                 if prefix.starts_with("--") {
-                    let items = maps
+                    let candidates = scope
                         .vars
                         .iter()
-                        .filter(|(name, _)| name.to_lowercase().starts_with(&prefix_lower))
-                        .map(|(name, defs)| CompletionItem {
-                            label: name.clone(),
-                            kind: Some(CompletionItemKind::VARIABLE),
-                            detail: defs.first().map(|d| d.value.clone()),
-                            insert_text: Some(name.clone()),
-                            filter_text: Some(name.to_lowercase()),
-                            ..Default::default()
-                        })
-                        .collect();
+                        .map(|(name, defs)| (name.as_str(), defs.first().map(|d| d.value.clone())));
+                    let items = matching(
+                        candidates,
+                        &prefix,
+                        CompletionItemKind::VARIABLE,
+                        str::to_string,
+                    );
                     return respond(id, items);
                 }
                 // animation-name → offer @keyframes names
                 if property == "animation-name" {
-                    let items = maps
-                        .keyframes
-                        .iter()
-                        .filter(|(name, _)| {
-                            prefix.is_empty() || name.to_lowercase().starts_with(&prefix_lower)
-                        })
-                        .map(|(name, defs)| CompletionItem {
-                            label: name.clone(),
-                            kind: Some(CompletionItemKind::VALUE),
-                            detail: defs.last().map(|d| d.source_file.clone()),
-                            insert_text: Some(name.clone()),
-                            filter_text: Some(name.to_lowercase()),
-                            ..Default::default()
-                        })
-                        .collect();
+                    let candidates = scope.keyframes.iter().map(|(name, defs)| {
+                        (name.as_str(), defs.last().map(|d| d.source_file.clone()))
+                    });
+                    let items = matching(
+                        candidates,
+                        &prefix,
+                        CompletionItemKind::VALUE,
+                        str::to_string,
+                    );
                     return respond(id, items);
                 }
                 // Keyword value completions for known properties
                 let values = css_value_completions(&property);
                 if !values.is_empty() {
-                    let items = values
-                        .iter()
-                        .filter(|v| {
-                            prefix.is_empty() || v.to_lowercase().starts_with(&prefix_lower)
-                        })
-                        .map(|v| CompletionItem {
-                            label: (*v).to_string(),
-                            kind: Some(CompletionItemKind::VALUE),
-                            insert_text: Some((*v).to_string()),
-                            filter_text: Some(v.to_lowercase()),
-                            ..Default::default()
-                        })
-                        .collect();
+                    let candidates = values.iter().map(|v| (*v, None));
+                    let items = matching(
+                        candidates,
+                        &prefix,
+                        CompletionItemKind::VALUE,
+                        str::to_string,
+                    );
                     return respond(id, items);
                 }
             }
@@ -161,6 +121,31 @@ pub fn completion(
     }
 
     Response::new_ok(id, json!(null))
+}
+
+/// Completion items for the `(label, detail)` candidates whose label starts
+/// with `prefix`, ignoring case. Each inserts `insert(label)`.
+fn matching<'a>(
+    candidates: impl IntoIterator<Item = (&'a str, Option<String>)>,
+    prefix: &str,
+    kind: CompletionItemKind,
+    insert: impl Fn(&str) -> String,
+) -> Vec<CompletionItem> {
+    let prefix = prefix.to_lowercase();
+    candidates
+        .into_iter()
+        .filter_map(|(label, detail)| {
+            let lower = label.to_lowercase();
+            lower.starts_with(&prefix).then(|| CompletionItem {
+                label: label.to_string(),
+                kind: Some(kind),
+                detail,
+                insert_text: Some(insert(label)),
+                filter_text: Some(lower),
+                ..Default::default()
+            })
+        })
+        .collect()
 }
 
 fn respond(id: RequestId, mut items: Vec<CompletionItem>) -> Response {

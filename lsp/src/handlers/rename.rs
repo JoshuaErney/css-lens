@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -15,10 +14,10 @@ use crate::cursor::{
 use crate::html::{html_selector_refs, style_block_ranges};
 use crate::js::js_rename_ranges;
 use crate::server::ServerState;
-use crate::workspace::{walk_files, HTML_EXTENSIONS, JS_EXTENSIONS};
+use crate::workspace::{document_text, walk_files, HTML_EXTENSIONS, JS_EXTENSIONS};
 
 /// When the cursor is on a class or ID name in a selector of a CSS file,
-/// returns its class_map key (bare name for classes, `#name` for IDs). Works
+/// returns its selector key (bare name for classes, `#name` for IDs). Works
 /// anywhere in a selector, including later lines of a multi-line selector list.
 fn css_selector_at_cursor(uri: &Url, text: &str, pos: Position) -> Option<String> {
     let path = uri.to_file_path().ok()?;
@@ -111,12 +110,8 @@ pub fn rename(id: RequestId, params: RenameParams, state: &ServerState) -> Respo
         let Ok(css_uri) = Url::from_file_path(&path) else {
             continue;
         };
-        let content = match state.documents.get(&css_uri) {
-            Some(t) => t.clone(),
-            None => match fs::read_to_string(&path) {
-                Ok(c) => c,
-                Err(_) => continue,
-            },
+        let Some(content) = document_text(&state.documents, &css_uri, &path) else {
+            continue;
         };
         edits.add_ranges(
             &css_uri,
@@ -130,16 +125,7 @@ pub fn rename(id: RequestId, params: RenameParams, state: &ServerState) -> Respo
     walk_files(root, HTML_EXTENSIONS, &state.documents, |html_uri, html| {
         for r in html_selector_refs(html) {
             if r.key() == lookup_key {
-                let range = lsp_types::Range {
-                    start: Position {
-                        line: r.line,
-                        character: r.col_start,
-                    },
-                    end: Position {
-                        line: r.line,
-                        character: r.col_end,
-                    },
-                };
+                let range = r.range();
                 edits
                     .changes
                     .entry(html_uri.clone())

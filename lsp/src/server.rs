@@ -83,16 +83,16 @@ impl ServerState {
         let Request { id, method, params } = req;
         match method.as_str() {
             "textDocument/completion" => with_params(id, params, |id, p: CompletionParams| {
-                let maps = self.doc_maps(&p.text_document_position.text_document.uri);
-                completion::completion(id, p, self, maps)
+                let scope = self.doc_scope(&p.text_document_position.text_document.uri);
+                completion::completion(id, p, self, scope)
             }),
             "textDocument/hover" => with_params(id, params, |id, p: HoverParams| {
-                let maps = self.doc_maps(&p.text_document_position_params.text_document.uri);
-                hover::hover(id, p, self, maps)
+                let scope = self.doc_scope(&p.text_document_position_params.text_document.uri);
+                hover::hover(id, p, self, scope)
             }),
             "textDocument/definition" => with_params(id, params, |id, p: GotoDefinitionParams| {
-                let maps = self.doc_maps(&p.text_document_position_params.text_document.uri);
-                navigation::definition(id, p, self, maps)
+                let scope = self.doc_scope(&p.text_document_position_params.text_document.uri);
+                navigation::definition(id, p, self, scope)
             }),
             "textDocument/references" => with_params(id, params, |id, p: ReferenceParams| {
                 navigation::references(id, p, self)
@@ -170,7 +170,7 @@ impl ServerState {
     /// Selectors, custom properties and keyframes visible from `uri`: for an
     /// open HTML page, its linked stylesheets plus inline `<style>` blocks;
     /// otherwise the global index.
-    fn doc_maps(&self, uri: &Url) -> &CssIndex {
+    fn doc_scope(&self, uri: &Url) -> &CssIndex {
         self.scopes
             .get(uri)
             .and_then(PageScope::index)
@@ -181,12 +181,11 @@ impl ServerState {
     /// `reuse_links`, the previous resolution is kept when the page's links
     /// are unchanged; pass false when the workspace CSS has changed.
     fn update_scope(&mut self, uri: &Url, reuse_links: bool) {
-        let previous = self.scopes.remove(uri);
-        let (Some(text), Ok(path)) = (self.documents.get(uri), uri.to_file_path()) else {
+        let previous = self.scopes.remove(uri).filter(|_| reuse_links);
+        let Some(text) = self.documents.get(uri) else {
             return;
         };
-        let previous = previous.filter(|_| reuse_links);
-        let scope = PageScope::resolve(&self.css, &path, text, self.root.as_deref(), previous);
+        let scope = PageScope::resolve(&self.css, uri, text, self.root.as_deref(), previous);
         self.scopes.insert(uri.clone(), scope);
     }
 
@@ -218,15 +217,17 @@ impl ServerState {
     /// Diagnostics for the open HTML page at `uri`, judged against its scope.
     fn html_diagnostics(&self, uri: &Url) -> Option<Notification> {
         let text = self.documents.get(uri)?;
-        let scope = self.scopes.get(uri);
-        let effective = scope
-            .and_then(|s| s.linked_index.as_ref())
-            .unwrap_or(&self.css);
-        let unresolved = scope.map_or(&[][..], |s| &s.linked.unresolved[..]);
-        Some(publish_diagnostics(
-            uri.clone(),
-            all_html_diagnostics(text, uri, &effective.classes, unresolved),
-        ))
+        let unresolved = self
+            .scopes
+            .get(uri)
+            .map_or(&[][..], |s| &s.linked.unresolved[..]);
+        let diags = all_html_diagnostics(text, &self.doc_scope(uri).classes, unresolved);
+        Some(publish_diagnostics(uri.clone(), diags))
+    }
+
+    /// The stylesheet scope of the open HTML page at `uri`.
+    pub fn page_scope(&self, uri: &Url) -> Option<&PageScope> {
+        self.scopes.get(uri)
     }
 
     fn files_changed(&mut self, params: DidChangeWatchedFilesParams, out: &mut Vec<Notification>) {
@@ -343,28 +344,64 @@ impl ServerState {
         out
     }
 
-    /// Unused-selector hints, judged against every workspace HTML file (via the
-    /// usage index), open HTML buffers outside the workspace, and JS references.
-    /// No hints are produced when there is no HTML at all to judge against.
+    /// Unused-selector hints, judged by `usage`. No hints are produced when
+    /// there is no HTML at all to judge against.
     fn unused_hints(&self) -> HashMap<String, Vec<Diagnostic>> {
+        let usage = self.usage();
+        if !usage.has_html {
+            return HashMap::new();
+        }
+        diagnostics_for_unused(&self.css.classes, |key| usage.is_used(key))
+    }
+
+    /// Where each selector is used: every workspace HTML file (via the usage
+    /// index), open HTML buffers outside the workspace, and JS references.
+    /// The unused hints and the usage code lens both read this, so they agree.
+    pub fn usage(&self) -> Usage<'_> {
         let mut has_html = self.index.has_html();
-        let mut unindexed: HashSet<String> = HashSet::new();
+        let mut unindexed: HashMap<String, usize> = HashMap::new();
         for (uri, text) in &self.documents {
             if !is_html_uri(uri) {
                 continue;
             }
             has_html = true;
             if self.indexed_html_path(uri).is_none() {
-                unindexed.extend(html_selector_refs(text).iter().map(|r| r.key()));
+                for r in html_selector_refs(text) {
+                    *unindexed.entry(r.key()).or_insert(0) += 1;
+                }
             }
         }
-        if !has_html {
-            return HashMap::new();
+        Usage {
+            has_html,
+            index: &self.index,
+            unindexed,
+            js_refs: self.index.js_refs().map(String::as_str).collect(),
         }
+    }
+}
 
-        let js_refs: HashSet<&str> = self.index.js_refs().map(String::as_str).collect();
-        diagnostics_for_unused(&self.css.classes, |key| {
-            self.index.usage_count(key) > 0 || unindexed.contains(key) || js_refs.contains(key)
-        })
+/// Selector usage across the workspace; see `ServerState::usage`.
+pub struct Usage<'a> {
+    /// Whether there is any HTML at all to judge usage against.
+    pub has_html: bool,
+    index: &'a WorkspaceIndex,
+    /// Counts from open HTML buffers outside the workspace.
+    unindexed: HashMap<String, usize>,
+    js_refs: HashSet<&'a str>,
+}
+
+impl Usage<'_> {
+    /// Times `key` appears in HTML `class`/`id` attributes.
+    pub fn html_count(&self, key: &str) -> usize {
+        self.index.usage_count(key) + self.unindexed.get(key).copied().unwrap_or(0)
+    }
+
+    /// Whether workspace JavaScript references `key`.
+    pub fn in_js(&self, key: &str) -> bool {
+        self.js_refs.contains(key)
+    }
+
+    pub fn is_used(&self, key: &str) -> bool {
+        self.html_count(key) > 0 || self.in_js(key)
     }
 }

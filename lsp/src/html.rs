@@ -5,10 +5,10 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use lsp_types::Url;
+use lsp_types::{Position, Range, Url};
 use regex::Regex;
 
-use crate::css::{is_too_large, parse_css_content, walk_imports, Source};
+use crate::css::{is_network_url, is_too_large, parse_css_content, walk_imports, SourceName};
 use crate::cursor::utf16_col;
 use crate::model::CssIndex;
 use crate::regexes::{
@@ -31,12 +31,26 @@ pub struct SelectorRef {
 }
 
 impl SelectorRef {
-    /// The class_map key for this token: bare for classes, `#`-prefixed for IDs.
+    /// The selector key for this token: bare for classes, `#`-prefixed for IDs.
     pub fn key(&self) -> String {
         if self.is_id {
             format!("#{}", self.name)
         } else {
             self.name.clone()
+        }
+    }
+
+    /// The token's range in the document.
+    pub fn range(&self) -> Range {
+        Range {
+            start: Position {
+                line: self.line,
+                character: self.col_start,
+            },
+            end: Position {
+                line: self.line,
+                character: self.col_end,
+            },
         }
     }
 }
@@ -183,10 +197,6 @@ pub fn extract_linked_css(html_text: &str) -> Vec<String> {
     links
 }
 
-fn is_network_url(href: &str) -> bool {
-    href.starts_with("http://") || href.starts_with("https://") || href.starts_with("//")
-}
-
 /// The stylesheets a page links with `<link rel="stylesheet">`.
 #[derive(Debug, Default)]
 pub struct LinkedStylesheets {
@@ -202,14 +212,6 @@ pub struct LinkedStylesheets {
 /// Resolves a page's stylesheet links. Relative hrefs resolve against the
 /// page's directory and root-relative ones (`/css/site.css`) against the
 /// workspace root.
-pub fn linked_stylesheets(
-    html_path: &Path,
-    html_text: &str,
-    root: Option<&Path>,
-) -> LinkedStylesheets {
-    resolve_links(html_path, &extract_linked_css(html_text), root)
-}
-
 fn resolve_links(html_path: &Path, hrefs: &[String], root: Option<&Path>) -> LinkedStylesheets {
     let mut linked = LinkedStylesheets::default();
     let Some(html_dir) = html_path.parent() else {
@@ -233,7 +235,7 @@ fn resolve_links(html_path: &Path, hrefs: &[String], root: Option<&Path>) -> Lin
     linked
 }
 
-pub fn is_reachable(source_path: &str, reachable: &HashSet<PathBuf>) -> bool {
+fn is_reachable(source_path: &str, reachable: &HashSet<PathBuf>) -> bool {
     Path::new(source_path)
         .canonicalize()
         .map(|c| reachable.contains(&c))
@@ -291,12 +293,13 @@ pub struct PageScope {
 }
 
 impl PageScope {
-    /// Resolves the scope of the page at `html_path`. When `previous` was
-    /// resolved from the same links and the global index has not changed
-    /// since, its resolution is reused and only inline styles are re-parsed.
+    /// Resolves the scope of the page at `uri`. When `previous` was resolved
+    /// from the same links and the global index has not changed since, its
+    /// resolution is reused and only inline styles are re-parsed. A page with
+    /// no file path (an unsaved buffer) has no links to resolve.
     pub fn resolve(
         global: &CssIndex,
-        html_path: &Path,
+        uri: &Url,
         html_text: &str,
         root: Option<&Path>,
         previous: Option<PageScope>,
@@ -305,7 +308,10 @@ impl PageScope {
         let (linked, linked_index) = match previous {
             Some(previous) if previous.hrefs == hrefs => (previous.linked, previous.linked_index),
             _ => {
-                let linked = resolve_links(html_path, &hrefs, root);
+                let linked = match uri.to_file_path() {
+                    Ok(html_path) => resolve_links(&html_path, &hrefs, root),
+                    Err(_) => LinkedStylesheets::default(),
+                };
                 let linked_index = build_scoped_index(global, &linked.reachable);
                 (linked, linked_index)
             }
@@ -316,14 +322,9 @@ impl PageScope {
             None
         } else {
             let mut index = linked_index.clone().unwrap_or_else(|| global.clone());
-            let source_file = html_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let source_path = html_path.to_string_lossy();
-            let source = Source {
-                file: source_file,
-                path: &source_path,
-            };
+            let name = SourceName::of_uri(uri);
             for (base_line, content) in style_blocks {
-                parse_css_content(&content, base_line, source, &mut index);
+                parse_css_content(&content, base_line, name.source(), &mut index);
             }
             Some(index)
         };
@@ -401,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn linked_stylesheets_resolve_local_and_report_the_rest() {
+    fn links_resolve_local_and_report_the_rest() {
         let dir = std::env::temp_dir().join(format!("css-lens-links-{}", std::process::id()));
         fs::create_dir_all(dir.join("pages")).unwrap();
         fs::create_dir_all(dir.join("css")).unwrap();
@@ -415,7 +416,7 @@ mod tests {
         "#;
         let page = dir.join("pages/index.html");
 
-        let linked = linked_stylesheets(&page, html, Some(&dir));
+        let linked = resolve_links(&page, &extract_linked_css(html), Some(&dir));
         assert_eq!(linked.reachable.len(), 2);
         assert_eq!(
             linked.unresolved,
@@ -423,7 +424,7 @@ mod tests {
         );
 
         // Without a workspace root, a root-relative link cannot be resolved.
-        let linked = linked_stylesheets(&page, html, None);
+        let linked = resolve_links(&page, &extract_linked_css(html), None);
         assert_eq!(linked.reachable.len(), 1);
         assert!(linked.unresolved.contains(&"/css/site.css".to_string()));
         let _ = fs::remove_dir_all(&dir);

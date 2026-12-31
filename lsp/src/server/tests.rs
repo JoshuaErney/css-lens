@@ -1217,7 +1217,7 @@ fn inline_keyframes_have_page_line_numbers() {
         &page,
         "<p></p>\n<style>\n@keyframes fade { }\n</style>",
     );
-    let info = &state.doc_maps(&page).keyframes["fade"][0];
+    let info = &state.doc_scope(&page).keyframes["fade"][0];
     assert_eq!(info.definition_line, 2);
 }
 
@@ -1269,5 +1269,72 @@ fn custom_property_hover_is_scoped_to_linked_stylesheets() {
     assert_eq!(
         request(&state, "textDocument/hover", at(&page, 1, 50)),
         Value::Null
+    );
+}
+
+fn code_actions(state: &ServerState, uri: &Url, diags: &[Diagnostic]) -> Vec<Value> {
+    let result = request(
+        state,
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": uri },
+            "range": diags[0].range,
+            "context": { "diagnostics": diags },
+        }),
+    );
+    result.as_array().unwrap().clone()
+}
+
+#[test]
+fn quick_fixes_read_the_selector_from_data_or_message() {
+    let ws = TempWorkspace::new();
+    ws.write("a.css", ".a { color: red; }\n");
+    let mut state = ws.server();
+    let page = ws.uri("page.html");
+    let out = open(&mut state, &page, r#"<div class="a" id="hero">"#);
+    let mut diags = published(&out, &page).unwrap();
+    assert_eq!(diags[0].data, Some(json!({ "key": "#hero" })));
+    assert_eq!(
+        code_actions(&state, &page, &diags)[0]["title"],
+        "Create CSS id #hero in a.css"
+    );
+
+    // A client that drops `data` still gets the fix, from the message.
+    diags[0].data = None;
+    assert_eq!(
+        code_actions(&state, &page, &diags)[0]["title"],
+        "Create CSS id #hero in a.css"
+    );
+}
+
+#[test]
+fn create_rule_quick_fix_appends_after_the_open_buffer() {
+    let ws = TempWorkspace::new();
+    ws.write("a.css", ".a { color: red; }\n");
+    let mut state = ws.server();
+    let css = ws.uri("a.css");
+    open(&mut state, &css, ".a { color: red; }\n.b { }\n.c { }\n");
+    let page = ws.uri("page.html");
+    let out = open(&mut state, &page, r#"<div class="missing">"#);
+    let diags = published(&out, &page).unwrap();
+
+    let actions = code_actions(&state, &page, &diags);
+    let edit: WorkspaceEdit = serde_json::from_value(actions[0]["edit"].clone()).unwrap();
+    assert_eq!(
+        edits_for(&edit, &css),
+        [(3, 0, 0, ".missing {\n  \n}\n".to_string())]
+    );
+}
+
+#[test]
+fn code_lens_agrees_with_unused_hints_about_javascript() {
+    let ws = TempWorkspace::new();
+    ws.write("a.css", ".js-open { color: red; }\n.dead { color: red; }")
+        .write("page.html", "<p></p>")
+        .write("app.js", "el.classList.add('js-open');");
+    let state = ws.server();
+    assert_eq!(
+        lens_titles(&state, &ws.uri("a.css")),
+        ["used in JavaScript", "unused"]
     );
 }
