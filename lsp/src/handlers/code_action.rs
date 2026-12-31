@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 
 use lsp_server::{RequestId, Response};
 use lsp_types::{
-    CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, Position, Range, TextEdit, Url,
-    WorkspaceEdit,
+    CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, Position, Range, TextEdit,
+    Url, WorkspaceEdit,
 };
 use serde_json::json;
 
-use crate::cursor::is_valid_css_ident;
 use crate::css::find_rule_extent;
+use crate::cursor::is_valid_css_ident;
 use crate::diagnostics::{has_code, UNKNOWN_CLASS, UNKNOWN_ID, UNUSED_SELECTOR};
 use crate::html::{is_reachable, linked_stylesheets};
 use crate::model::{display_key, ClassMap, DocumentMap};
@@ -38,10 +38,11 @@ pub fn code_action(id: RequestId, params: CodeActionParams, state: &ServerState)
             _ => continue,
         };
 
-        let target_css = match find_target_css_file(doc_uri, class_map, documents, state.root.as_deref()) {
-            Some(p) => p,
-            None => continue,
-        };
+        let target_css =
+            match find_target_css_file(doc_uri, class_map, documents, state.root.as_deref()) {
+                Some(p) => p,
+                None => continue,
+            };
         let css_uri = match Url::from_file_path(&target_css) {
             Ok(u) => u,
             Err(_) => continue,
@@ -74,8 +75,14 @@ pub fn code_action(id: RequestId, params: CodeActionParams, state: &ServerState)
                     css_uri,
                     vec![TextEdit {
                         range: Range {
-                            start: Position { line: last_line, character: 0 },
-                            end: Position { line: last_line, character: 0 },
+                            start: Position {
+                                line: last_line,
+                                character: 0,
+                            },
+                            end: Position {
+                                line: last_line,
+                                character: 0,
+                            },
                         },
                         new_text: new_rule,
                     }],
@@ -93,7 +100,12 @@ pub fn code_action(id: RequestId, params: CodeActionParams, state: &ServerState)
     // so `hinted_lines` is naturally scoped to the lines the user is acting on.
     let mut hinted_lines: HashSet<u32> = HashSet::new();
     let mut hint_keys: HashSet<String> = HashSet::new();
-    for d in params.context.diagnostics.iter().filter(|d| has_code(d, UNUSED_SELECTOR)) {
+    for d in params
+        .context
+        .diagnostics
+        .iter()
+        .filter(|d| has_code(d, UNUSED_SELECTOR))
+    {
         hinted_lines.insert(d.range.start.line);
         if let Some(display) = extract_quoted(&d.message) {
             // class_map stores classes without '.' and IDs with '#'.
@@ -110,12 +122,16 @@ pub fn code_action(id: RequestId, params: CodeActionParams, state: &ServerState)
         // lines that actually have a HINT diagnostic in this request.
         // Only rules in the requesting file: the same name may be defined on
         // the same line number of another stylesheet.
-        let request_path = doc_uri.to_file_path().ok().map(|p| p.to_string_lossy().into_owned());
+        let request_path = doc_uri
+            .to_file_path()
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned());
         let mut rule_blocks: HashMap<(String, u32), HashSet<String>> = HashMap::new();
         for key in &hint_keys {
             if let Some(infos) = class_map.get(key.as_str()) {
                 for info in infos {
-                    let in_request_file = request_path.as_deref() == Some(info.source_path.as_str());
+                    let in_request_file =
+                        request_path.as_deref() == Some(info.source_path.as_str());
                     if in_request_file && hinted_lines.contains(&info.definition_line) {
                         rule_blocks
                             .entry((info.source_path.clone(), info.definition_line))
@@ -173,7 +189,8 @@ pub fn code_action(id: RequestId, params: CodeActionParams, state: &ServerState)
                 .and_then(|n| n.to_str())
                 .unwrap_or("CSS file");
 
-            let mut selectors: Vec<String> = hinted_at_block.iter().map(|k| display_key(k)).collect();
+            let mut selectors: Vec<String> =
+                hinted_at_block.iter().map(|k| display_key(k)).collect();
             selectors.sort();
             let display = selectors.join(", ");
 
@@ -187,8 +204,14 @@ pub fn code_action(id: RequestId, params: CodeActionParams, state: &ServerState)
                         css_uri,
                         vec![TextEdit {
                             range: Range {
-                                start: Position { line: start_line, character: 0 },
-                                end: Position { line: end_edit_line, character: end_edit_char },
+                                start: Position {
+                                    line: start_line,
+                                    character: 0,
+                                },
+                                end: Position {
+                                    line: end_edit_line,
+                                    character: end_edit_char,
+                                },
                             },
                             new_text: String::new(),
                         }],
@@ -209,7 +232,9 @@ pub fn code_action(id: RequestId, params: CodeActionParams, state: &ServerState)
 fn extract_quoted(msg: &str) -> Option<String> {
     let start = msg.find('\'')? + 1;
     let end = start + msg[start..].find('\'')?;
-    if end <= start { return None; }
+    if end <= start {
+        return None;
+    }
     Some(msg[start..end].to_string())
 }
 

@@ -106,7 +106,11 @@ pub fn selector_names(selector: &str) -> Vec<String> {
             marker @ (b'.' | b'#') if starts_name(bytes, i + 1) => {
                 let end = read_ident(bytes, i + 1);
                 let name = unescape(&selector[i + 1..end]);
-                names.push(if marker == b'#' { format!("#{name}") } else { name });
+                names.push(if marker == b'#' {
+                    format!("#{name}")
+                } else {
+                    name
+                });
                 i = end;
                 continue;
             }
@@ -185,7 +189,10 @@ pub fn specificity(selector: &str) -> Specificity {
                 let name = selector[start..end].to_ascii_lowercase();
                 let (args, after) = if bytes.get(end) == Some(&b'(') {
                     let close = matching_paren(bytes, end);
-                    (Some(&selector[end + 1..close.min(selector.len())]), close + 1)
+                    (
+                        Some(&selector[end + 1..close.min(selector.len())]),
+                        close + 1,
+                    )
                 } else {
                     (None, end)
                 };
@@ -194,7 +201,10 @@ pub fn specificity(selector: &str) -> Specificity {
                 } else {
                     match (name.as_str(), args) {
                         ("where", _) => {}
-                        ("is" | "not" | "has" | "matches" | "-webkit-any" | "-moz-any", Some(args)) => {
+                        (
+                            "is" | "not" | "has" | "matches" | "-webkit-any" | "-moz-any",
+                            Some(args),
+                        ) => {
                             let (x, y, z) = max_specificity(args);
                             (a, b, c) = (a + x, b + y, c + z);
                         }
@@ -226,7 +236,11 @@ pub fn specificity(selector: &str) -> Specificity {
 
 /// The highest specificity in a selector list (zero for an empty list).
 pub fn max_specificity(list: &str) -> Specificity {
-    split_selector_list(list).into_iter().map(specificity).max().unwrap_or((0, 0, 0))
+    split_selector_list(list)
+        .into_iter()
+        .map(specificity)
+        .max()
+        .unwrap_or((0, 0, 0))
 }
 
 /// Byte ranges of every occurrence of `key` in one selector (or selector list),
@@ -259,7 +273,9 @@ pub fn occurrences_in_selector(selector: &str, key: &str) -> Vec<Range<usize>> {
             b'\\' => i += 1, // escaped character: never a selector marker
             b if b == marker && selector[i + 1..].starts_with(name) => {
                 let end = i + 1 + name.len();
-                let continues = bytes.get(end).is_some_and(|&b| b >= 0x80 || b == b'\\' || is_ident_byte(b));
+                let continues = bytes
+                    .get(end)
+                    .is_some_and(|&b| b >= 0x80 || b == b'\\' || is_ident_byte(b));
                 if !continues {
                     out.push(i + 1..end);
                     i = end;
@@ -275,7 +291,9 @@ pub fn occurrences_in_selector(selector: &str, key: &str) -> Vec<Range<usize>> {
 
 /// Returns the index just past the `*/` closing the comment that opens at `i`.
 pub fn skip_comment(text: &str, i: usize) -> usize {
-    text[i + 2..].find("*/").map_or(text.len(), |end| i + 2 + end + 2)
+    text[i + 2..]
+        .find("*/")
+        .map_or(text.len(), |end| i + 2 + end + 2)
 }
 
 /// Returns the index of the quote closing the string that opens at `i`.
@@ -298,7 +316,10 @@ mod tests {
     #[test]
     fn names_skip_attribute_values_and_unescape() {
         assert_eq!(selector_names("a[href$=\".pdf\"].link"), ["link"]);
-        assert_eq!(selector_names(".btn:is(.active, #main) > p"), ["btn", "active", "#main"]);
+        assert_eq!(
+            selector_names(".btn:is(.active, #main) > p"),
+            ["btn", "active", "#main"]
+        );
         assert_eq!(selector_names(".sm\\:flex .w-1\\/2"), ["sm:flex", "w-1/2"]);
         assert!(selector_names("li:nth-child(2n+1) a[data-x='#y']").is_empty());
         assert!(selector_names("50%, 12.5%").is_empty());
@@ -306,7 +327,10 @@ mod tests {
 
     #[test]
     fn splits_top_level_commas_only() {
-        assert_eq!(split_selector_list(".a, :is(.b, .c) p,[x=\",\"]"), [".a", ":is(.b, .c) p", "[x=\",\"]"]);
+        assert_eq!(
+            split_selector_list(".a, :is(.b, .c) p,[x=\",\"]"),
+            [".a", ":is(.b, .c) p", "[x=\",\"]"]
+        );
     }
 
     #[test]

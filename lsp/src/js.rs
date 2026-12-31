@@ -56,7 +56,11 @@ pub fn js_rename_ranges(content: &str, key: &str) -> Vec<Range<usize>> {
     }
     for cap in js_query_re().captures_iter(content) {
         let Some(sel) = cap.get(1) else { continue };
-        out.extend(occurrences_in_selector(sel.as_str(), key).into_iter().map(|r| r.start + sel.start()..r.end + sel.start()));
+        out.extend(
+            occurrences_in_selector(sel.as_str(), key)
+                .into_iter()
+                .map(|r| r.start + sel.start()..r.end + sel.start()),
+        );
     }
     out.sort_by_key(|r| r.start);
     out
@@ -67,7 +71,10 @@ mod tests {
     use super::*;
 
     fn found<'a>(js: &'a str, key: &str) -> Vec<&'a str> {
-        js_rename_ranges(js, key).into_iter().map(|r| &js[r]).collect()
+        js_rename_ranges(js, key)
+            .into_iter()
+            .map(|r| &js[r])
+            .collect()
     }
 
     #[test]

@@ -4,7 +4,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Position, PublishDiagnosticsParams, Range, Url};
+use lsp_types::{
+    Diagnostic, DiagnosticSeverity, NumberOrString, Position, PublishDiagnosticsParams, Range, Url,
+};
 use serde_json::json;
 
 use crate::css::{parse_css_content, Source};
@@ -22,7 +24,12 @@ pub const DUPLICATE_SELECTOR: &str = "duplicate-selector";
 pub const UNUSED_SELECTOR: &str = "unused-selector";
 
 /// A css-lens diagnostic with the given code.
-fn diagnostic(range: Range, severity: DiagnosticSeverity, code: &str, message: String) -> Diagnostic {
+fn diagnostic(
+    range: Range,
+    severity: DiagnosticSeverity,
+    code: &str,
+    message: String,
+) -> Diagnostic {
     Diagnostic {
         range,
         severity: Some(severity),
@@ -55,18 +62,31 @@ pub fn publish_diagnostics(uri: Url, diagnostics: Vec<Diagnostic>) -> lsp_server
 /// stylesheets css-lens cannot read (see `LinkedStylesheets`); when there are
 /// any, unknown classes and IDs may be defined there, so they are reported as
 /// hints rather than errors.
-pub fn all_html_diagnostics(text: &str, html_uri: &Url, class_map: &ClassMap, unresolved: &[String]) -> Vec<Diagnostic> {
+pub fn all_html_diagnostics(
+    text: &str,
+    html_uri: &Url,
+    class_map: &ClassMap,
+    unresolved: &[String],
+) -> Vec<Diagnostic> {
     let mut diags = diagnostics_for_html(text, html_uri, class_map, unresolved);
     diags.extend(diagnostics_for_duplicate_classes(text));
     diags
 }
 
-fn diagnostics_for_html(text: &str, html_uri: &Url, class_map: &ClassMap, unresolved: &[String]) -> Vec<Diagnostic> {
+fn diagnostics_for_html(
+    text: &str,
+    html_uri: &Url,
+    class_map: &ClassMap,
+    unresolved: &[String],
+) -> Vec<Diagnostic> {
     // Parse inline <style> blocks for any URI scheme (file://, untitled:, etc.).
     let mut inline = CssIndex::default();
     let (source_file, source_path) = match html_uri.to_file_path() {
         Ok(p) => (
-            p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string(),
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string(),
             p.to_string_lossy().into_owned(),
         ),
         Err(_) => {
@@ -75,17 +95,27 @@ fn diagnostics_for_html(text: &str, html_uri: &Url, class_map: &ClassMap, unreso
             (file, html_uri.to_string())
         }
     };
-    let source = Source { file: &source_file, path: &source_path };
+    let source = Source {
+        file: &source_file,
+        path: &source_path,
+    };
     for (base_line, content) in extract_style_blocks(text) {
         parse_css_content(&content, base_line, source, &mut inline);
     }
 
     let (severity, maybe_from) = match unresolved {
         [] => (DiagnosticSeverity::ERROR, String::new()),
-        [one] => (DiagnosticSeverity::HINT, format!(" (it may come from {one})")),
+        [one] => (
+            DiagnosticSeverity::HINT,
+            format!(" (it may come from {one})"),
+        ),
         [first, rest @ ..] => (
             DiagnosticSeverity::HINT,
-            format!(" (it may come from {first} or {} other stylesheet{})", rest.len(), if rest.len() == 1 { "" } else { "s" }),
+            format!(
+                " (it may come from {first} or {} other stylesheet{})",
+                rest.len(),
+                if rest.len() == 1 { "" } else { "s" }
+            ),
         ),
     };
 
@@ -96,12 +126,27 @@ fn diagnostics_for_html(text: &str, html_uri: &Url, class_map: &ClassMap, unreso
             if class_map.contains_key(&lookup) || inline.classes.contains_key(&lookup) {
                 return None;
             }
-            let (kind, code) = if r.is_id { ("id", UNKNOWN_ID) } else { ("class", UNKNOWN_CLASS) };
-            let range = Range {
-                start: Position { line: r.line, character: r.col_start },
-                end: Position { line: r.line, character: r.col_end },
+            let (kind, code) = if r.is_id {
+                ("id", UNKNOWN_ID)
+            } else {
+                ("class", UNKNOWN_CLASS)
             };
-            Some(diagnostic(range, severity, code, format!("Unknown CSS {kind} '{}'{maybe_from}", r.name)))
+            let range = Range {
+                start: Position {
+                    line: r.line,
+                    character: r.col_start,
+                },
+                end: Position {
+                    line: r.line,
+                    character: r.col_end,
+                },
+            };
+            Some(diagnostic(
+                range,
+                severity,
+                code,
+                format!("Unknown CSS {kind} '{}'{maybe_from}", r.name),
+            ))
         })
         .collect()
 }
@@ -146,7 +191,14 @@ fn diagnostics_for_duplicate_classes(text: &str) -> Vec<Diagnostic> {
             let quote = cap[1].chars().next().unwrap_or('"');
             let value_start = scan_from + whole.end();
             let (value_end, open) = attr_value_extent(line, value_start, quote);
-            check_dup_tokens(line, line_num, value_start, value_end, &mut seen, &mut diags);
+            check_dup_tokens(
+                line,
+                line_num,
+                value_start,
+                value_end,
+                &mut seen,
+                &mut diags,
+            );
             if open {
                 continuation = Some((quote, seen));
             }
@@ -164,7 +216,9 @@ fn check_dup_tokens(
     seen: &mut HashSet<String>,
     diags: &mut Vec<Diagnostic>,
 ) {
-    if from >= to { return; }
+    if from >= to {
+        return;
+    }
     let value = &line[from..to];
     let mut tok_start = 0usize;
     let bytes = value.as_bytes();
@@ -175,11 +229,22 @@ fn check_dup_tokens(
                 let tok = &value[tok_start..i];
                 if !tok.is_empty() && !seen.insert(tok.to_string()) {
                     let range = Range {
-                        start: Position { line: line_num, character: utf16_col(line, from + tok_start) },
-                        end: Position { line: line_num, character: utf16_col(line, from + i) },
+                        start: Position {
+                            line: line_num,
+                            character: utf16_col(line, from + tok_start),
+                        },
+                        end: Position {
+                            line: line_num,
+                            character: utf16_col(line, from + i),
+                        },
                     };
                     let message = format!("class '{tok}' is already listed in this attribute");
-                    diags.push(diagnostic(range, DiagnosticSeverity::WARNING, DUPLICATE_CLASS, message));
+                    diags.push(diagnostic(
+                        range,
+                        DiagnosticSeverity::WARNING,
+                        DUPLICATE_CLASS,
+                        message,
+                    ));
                 }
             }
             tok_start = i + 1;
@@ -200,14 +265,16 @@ pub fn diagnostics_for_css_duplicates(class_map: &ClassMap) -> HashMap<String, V
     type RuleShape<'a> = (&'a str, String, Option<&'a str>, Option<&'a str>);
     let mut rules: HashMap<RuleId, RuleShape> = HashMap::new();
     for info in class_map.values().flatten() {
-        rules.entry((info.source_path.as_str(), info.definition_line)).or_insert_with(|| {
-            (
-                info.source_path.as_str(),
-                normalize_selector(&info.selector),
-                info.media_query.as_deref(),
-                info.layer.as_deref(),
-            )
-        });
+        rules
+            .entry((info.source_path.as_str(), info.definition_line))
+            .or_insert_with(|| {
+                (
+                    info.source_path.as_str(),
+                    normalize_selector(&info.selector),
+                    info.media_query.as_deref(),
+                    info.layer.as_deref(),
+                )
+            });
     }
 
     let mut by_shape: HashMap<RuleShape, Vec<u32>> = HashMap::new();
@@ -220,12 +287,14 @@ pub fn diagnostics_for_css_duplicates(class_map: &ClassMap) -> HashMap<String, V
         lines.sort_unstable();
         for line in lines.into_iter().skip(1) {
             let message = format!("'{selector}' is already defined earlier in this file");
-            out.entry(source_path.to_string()).or_default().push(diagnostic(
-                line_start(line),
-                DiagnosticSeverity::WARNING,
-                DUPLICATE_SELECTOR,
-                message,
-            ));
+            out.entry(source_path.to_string())
+                .or_default()
+                .push(diagnostic(
+                    line_start(line),
+                    DiagnosticSeverity::WARNING,
+                    DUPLICATE_SELECTOR,
+                    message,
+                ));
         }
     }
 
@@ -240,20 +309,27 @@ fn normalize_selector(selector: &str) -> String {
 /// Returns hint-level diagnostics, keyed by CSS source path, for selectors
 /// that `is_used` reports as unreferenced. They are intentionally soft —
 /// classes added by other means (templates, frameworks) will appear unused.
-pub fn diagnostics_for_unused(class_map: &ClassMap, is_used: impl Fn(&str) -> bool) -> HashMap<String, Vec<Diagnostic>> {
+pub fn diagnostics_for_unused(
+    class_map: &ClassMap,
+    is_used: impl Fn(&str) -> bool,
+) -> HashMap<String, Vec<Diagnostic>> {
     let mut out: HashMap<String, Vec<Diagnostic>> = HashMap::new();
 
     for (name, infos) in class_map {
-        if is_used(name) { continue; }
+        if is_used(name) {
+            continue;
+        }
         let display = display_key(name);
 
         for info in infos {
-            out.entry(info.source_path.clone()).or_default().push(diagnostic(
-                line_start(info.definition_line),
-                DiagnosticSeverity::HINT,
-                UNUSED_SELECTOR,
-                format!("'{display}' is not used in any HTML file"),
-            ));
+            out.entry(info.source_path.clone())
+                .or_default()
+                .push(diagnostic(
+                    line_start(info.definition_line),
+                    DiagnosticSeverity::HINT,
+                    UNUSED_SELECTOR,
+                    format!("'{display}' is not used in any HTML file"),
+                ));
         }
     }
 

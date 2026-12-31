@@ -11,7 +11,9 @@ use lsp_types::FileChangeType;
 
 use crate::model::{ClassInfo, ClassMap, CssIndex, KeyframeInfo, VarInfo, VarMap};
 use crate::regexes::{import_re, keyframes_re};
-use crate::selector::{occurrences_in_selector, selector_names, skip_comment, skip_string, split_selector_list};
+use crate::selector::{
+    occurrences_in_selector, selector_names, skip_comment, skip_string, split_selector_list,
+};
 use crate::workspace::workspace_files;
 
 /// Skips CSS files larger than 500 KB to avoid stalling on minified files.
@@ -76,7 +78,15 @@ fn parse_css_file(path: &Path, index: &mut CssIndex, visited: &mut HashSet<PathB
     walk_imports(path, visited, &mut |path, content| {
         let source_file = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let source_path = path.to_string_lossy();
-        parse_css_content(content, 0, Source { file: source_file, path: &source_path }, index);
+        parse_css_content(
+            content,
+            0,
+            Source {
+                file: source_file,
+                path: &source_path,
+            },
+            index,
+        );
     });
 }
 
@@ -87,15 +97,23 @@ fn parse_css_file(path: &Path, index: &mut CssIndex, visited: &mut HashSet<PathB
 /// skipped. Each file's canonical path is added to `visited` before it is read,
 /// and files already there are skipped, so a set shared across several calls
 /// visits every file once.
-pub fn walk_imports(path: &Path, visited: &mut HashSet<PathBuf>, visit: &mut impl FnMut(&Path, &str)) {
+pub fn walk_imports(
+    path: &Path,
+    visited: &mut HashSet<PathBuf>,
+    visit: &mut impl FnMut(&Path, &str),
+) {
     if is_too_large(path) {
         return;
     }
-    let Ok(canonical) = path.canonicalize() else { return };
+    let Ok(canonical) = path.canonicalize() else {
+        return;
+    };
     if !visited.insert(canonical) {
         return;
     }
-    let Ok(content) = fs::read_to_string(path) else { return };
+    let Ok(content) = fs::read_to_string(path) else {
+        return;
+    };
     visit(path, &content);
 
     let parent = path.parent().unwrap_or(Path::new("."));
@@ -115,11 +133,15 @@ pub fn parse_css_content(content: &str, base_line: u32, source: Source, index: &
 fn parse_keyframes(stripped: &str, base_line: u32, source: Source, index: &mut CssIndex) {
     for cap in keyframes_re().captures_iter(stripped) {
         let Some(whole) = cap.get(0) else { continue };
-        index.keyframes.entry(cap[1].to_string()).or_default().push(KeyframeInfo {
-            source_file: source.file.to_string(),
-            source_path: source.path.to_string(),
-            definition_line: base_line + byte_offset_to_line(stripped, whole.start()),
-        });
+        index
+            .keyframes
+            .entry(cap[1].to_string())
+            .or_default()
+            .push(KeyframeInfo {
+                source_file: source.file.to_string(),
+                source_path: source.path.to_string(),
+                definition_line: base_line + byte_offset_to_line(stripped, whole.start()),
+            });
     }
 }
 
@@ -140,8 +162,11 @@ fn parse_rules_at_level<'a>(
                 let quote = bytes[i];
                 i += 1;
                 while i < bytes.len() {
-                    if bytes[i] == b'\\' { i += 1; }
-                    else if bytes[i] == quote { break; }
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    } else if bytes[i] == quote {
+                        break;
+                    }
                     i += 1;
                 }
                 i += 1;
@@ -155,9 +180,13 @@ fn parse_rules_at_level<'a>(
                 let pending = raw_chunk.trim();
 
                 if pending.starts_with('@') {
-                    let is_conditional = pending.starts_with("@media")
-                        || pending.starts_with("@supports");
-                    let media_query = if is_conditional { Some(pending) } else { scope.media_query };
+                    let is_conditional =
+                        pending.starts_with("@media") || pending.starts_with("@supports");
+                    let media_query = if is_conditional {
+                        Some(pending)
+                    } else {
+                        scope.media_query
+                    };
 
                     // Track @layer name for selectors nested inside named layers.
                     let layer = match pending.strip_prefix("@layer").map(str::trim) {
@@ -169,11 +198,22 @@ fn parse_rules_at_level<'a>(
                     i = advance_past_block(bytes, i + 1);
                     let block = &content[block_start..i];
                     let block_base = base_line + byte_offset_to_line(content, block_start);
-                    parse_rules_at_level(block, block_base, Scope { media_query, layer, ..scope }, source, index);
+                    parse_rules_at_level(
+                        block,
+                        block_base,
+                        Scope {
+                            media_query,
+                            layer,
+                            ..scope
+                        },
+                        source,
+                        index,
+                    );
                     i += 1;
                 } else if !pending.is_empty() {
                     let trim_offset = raw_chunk.len() - raw_chunk.trim_start().len();
-                    let definition_line = base_line + byte_offset_to_line(content, chunk_start + trim_offset);
+                    let definition_line =
+                        base_line + byte_offset_to_line(content, chunk_start + trim_offset);
 
                     let props_start = i + 1;
                     i = advance_past_block(bytes, i + 1);
@@ -182,13 +222,30 @@ fn parse_rules_at_level<'a>(
 
                     if !properties.is_empty() {
                         let selector = resolve_nested(pending, scope.parent);
-                        process_selector(pending, &selector, properties, definition_line, scope, source, &mut index.classes);
+                        process_selector(
+                            pending,
+                            &selector,
+                            properties,
+                            definition_line,
+                            scope,
+                            source,
+                            &mut index.classes,
+                        );
                         // Custom properties are indexed from every rule, including
                         // ones with no class or ID selector such as `:root`.
                         let body_line = base_line + byte_offset_to_line(content, props_start);
-                        collect_custom_properties(&selector, body, body_line, source, &mut index.vars);
+                        collect_custom_properties(
+                            &selector,
+                            body,
+                            body_line,
+                            source,
+                            &mut index.vars,
+                        );
                         // CSS nesting: rules inside this one's body.
-                        let nested = Scope { parent: Some(&selector), ..scope };
+                        let nested = Scope {
+                            parent: Some(&selector),
+                            ..scope
+                        };
                         parse_rules_at_level(body, body_line, nested, source, index);
                     }
                     i += 1;
@@ -201,7 +258,9 @@ fn parse_rules_at_level<'a>(
                 i += 1;
                 chunk_start = i;
             }
-            _ => { i += 1; }
+            _ => {
+                i += 1;
+            }
         }
     }
 }
@@ -214,15 +273,20 @@ fn advance_past_block(bytes: &[u8], mut i: usize) -> usize {
                 let q = bytes[i];
                 i += 1;
                 while i < bytes.len() {
-                    if bytes[i] == b'\\' { i += 1; }
-                    else if bytes[i] == q { break; }
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    } else if bytes[i] == q {
+                        break;
+                    }
                     i += 1;
                 }
             }
             b'{' => depth += 1,
             b'}' => {
                 depth -= 1;
-                if depth == 0 { return i; }
+                if depth == 0 {
+                    return i;
+                }
             }
             _ => {}
         }
@@ -236,11 +300,23 @@ fn advance_past_block(bytes: &[u8], mut i: usize) -> usize {
 /// `.card .title`). A parent selector list is wrapped in `:is()`.
 fn resolve_nested(selector: &str, parent: Option<&str>) -> String {
     let selector = selector.trim();
-    let Some(parent) = parent else { return selector.to_string() };
-    let parent = if split_selector_list(parent).len() > 1 { format!(":is({parent})") } else { parent.to_string() };
+    let Some(parent) = parent else {
+        return selector.to_string();
+    };
+    let parent = if split_selector_list(parent).len() > 1 {
+        format!(":is({parent})")
+    } else {
+        parent.to_string()
+    };
     split_selector_list(selector)
         .into_iter()
-        .map(|part| if part.contains('&') { part.replace('&', &parent) } else { format!("{parent} {part}") })
+        .map(|part| {
+            if part.contains('&') {
+                part.replace('&', &parent)
+            } else {
+                format!("{parent} {part}")
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -284,11 +360,21 @@ fn process_selector(
 
 /// Records every `--name: value` declaration directly inside a rule body.
 /// `body_line` is the line the body starts on.
-fn collect_custom_properties(selector: &str, body: &str, body_line: u32, source: Source, vars: &mut VarMap) {
+fn collect_custom_properties(
+    selector: &str,
+    body: &str,
+    body_line: u32,
+    source: Source,
+    vars: &mut VarMap,
+) {
     for (offset, decl) in split_declarations(body) {
         let lead = decl.len() - decl.trim_start().len();
-        let Some(rest) = decl.trim().strip_prefix("--") else { continue };
-        let Some((name, value)) = rest.split_once(':') else { continue };
+        let Some(rest) = decl.trim().strip_prefix("--") else {
+            continue;
+        };
+        let Some((name, value)) = rest.split_once(':') else {
+            continue;
+        };
         let (name, value) = (name.trim(), value.trim());
         if name.is_empty() || value.is_empty() {
             continue;
@@ -316,7 +402,9 @@ fn split_declarations(body: &str) -> Vec<(usize, &str)> {
                 let quote = bytes[i];
                 i += 1;
                 while i < bytes.len() && bytes[i] != quote {
-                    if bytes[i] == b'\\' { i += 1; }
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
                     i += 1;
                 }
             }
@@ -358,7 +446,9 @@ pub fn extract_imports(content: &str) -> Vec<String> {
                 && !Path::new(p).is_absolute()
         })
         .map(|mut p| {
-            if !p.contains('.') { p.push_str(".css"); }
+            if !p.contains('.') {
+                p.push_str(".css");
+            }
             p
         })
         .collect()
@@ -426,7 +516,11 @@ pub fn selector_occurrences(css: &str, key: &str) -> Vec<Range<usize>> {
             b'{' => {
                 let prelude = &css[seg_start..i];
                 if !prelude.trim_start().starts_with('@') {
-                    out.extend(occurrences_in_selector(prelude, key).into_iter().map(|r| r.start + seg_start..r.end + seg_start));
+                    out.extend(
+                        occurrences_in_selector(prelude, key)
+                            .into_iter()
+                            .map(|r| r.start + seg_start..r.end + seg_start),
+                    );
                 }
                 seg_start = i + 1;
             }
@@ -558,7 +652,10 @@ mod tests {
     }
 
     fn occurrences<'a>(css: &'a str, key: &str) -> Vec<&'a str> {
-        selector_occurrences(css, key).into_iter().map(|r| &css[r.start - 1..r.end]).collect()
+        selector_occurrences(css, key)
+            .into_iter()
+            .map(|r| &css[r.start - 1..r.end])
+            .collect()
     }
 
     #[test]
@@ -585,7 +682,15 @@ mod tests {
 
     fn parse_index(css: &str) -> CssIndex {
         let mut index = CssIndex::default();
-        parse_css_content(css, 0, Source { file: "t.css", path: "/t.css" }, &mut index);
+        parse_css_content(
+            css,
+            0,
+            Source {
+                file: "t.css",
+                path: "/t.css",
+            },
+            &mut index,
+        );
         index
     }
 
@@ -595,7 +700,8 @@ mod tests {
 
     #[test]
     fn parses_media_and_layer_context() {
-        let map = parse("@layer base {\n  @media (min-width: 1px) {\n    .btn { color: red; }\n  }\n}\n");
+        let map =
+            parse("@layer base {\n  @media (min-width: 1px) {\n    .btn { color: red; }\n  }\n}\n");
         let info = &map["btn"][0];
         assert_eq!(info.definition_line, 2);
         assert_eq!(info.layer.as_deref(), Some("base"));
@@ -620,7 +726,14 @@ mod tests {
     fn custom_properties_are_indexed_from_any_selector() {
         let vars = parse_index(":root {\n  --brand: #f00;\n  --space: 4px; --font: \"a;b\", serif;\n}\nbody { --gap: 1rem }").vars;
         let brand = &vars["--brand"][0];
-        assert_eq!((brand.value.as_str(), brand.selector.as_str(), brand.definition_line), ("#f00", ":root", 1));
+        assert_eq!(
+            (
+                brand.value.as_str(),
+                brand.selector.as_str(),
+                brand.definition_line
+            ),
+            ("#f00", ":root", 1)
+        );
         assert_eq!(vars["--space"][0].definition_line, 2);
         assert_eq!(vars["--font"][0].value, "\"a;b\", serif");
         assert_eq!(vars["--gap"][0].selector, "body");
@@ -640,7 +753,10 @@ mod tests {
         assert_eq!(map["title"][0].definition_line, 2);
         assert_eq!(map["active"][0].selector, ".card.active, .card:hover");
         assert_eq!(map["icon"][0].selector, ".card > .icon");
-        assert_eq!(map["icon"][0].media_query.as_deref(), Some("@media (min-width: 1px)"));
+        assert_eq!(
+            map["icon"][0].media_query.as_deref(),
+            Some("@media (min-width: 1px)")
+        );
         // The nested rules are not extra definitions of `.card`.
         assert_eq!(map["card"].len(), 1);
     }
@@ -653,7 +769,10 @@ mod tests {
 
     #[test]
     fn commented_imports_are_not_followed() {
-        assert_eq!(extract_imports("/* @import \"old.css\"; */\n@import \"new.css\";"), ["new.css"]);
+        assert_eq!(
+            extract_imports("/* @import \"old.css\"; */\n@import \"new.css\";"),
+            ["new.css"]
+        );
     }
 
     #[test]

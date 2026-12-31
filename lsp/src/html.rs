@@ -11,7 +11,9 @@ use regex::Regex;
 use crate::css::{is_too_large, parse_css_content, walk_imports, Source};
 use crate::cursor::utf16_col;
 use crate::model::CssIndex;
-use crate::regexes::{class_attr_re, href_val_re, id_attr_re, link_tag_re, rel_stylesheet_re, style_block_re};
+use crate::regexes::{
+    class_attr_re, href_val_re, id_attr_re, link_tag_re, rel_stylesheet_re, style_block_re,
+};
 
 pub fn is_html_uri(uri: &Url) -> bool {
     let p = uri.path();
@@ -31,7 +33,11 @@ pub struct SelectorRef {
 impl SelectorRef {
     /// The class_map key for this token: bare for classes, `#`-prefixed for IDs.
     pub fn key(&self) -> String {
-        if self.is_id { format!("#{}", self.name) } else { self.name.clone() }
+        if self.is_id {
+            format!("#{}", self.name)
+        } else {
+            self.name.clone()
+        }
     }
 }
 
@@ -45,7 +51,8 @@ pub fn html_selector_refs(text: &str) -> Vec<SelectorRef> {
                 continue;
             }
         }
-        let class_open = collect_attr_refs(line, line_num as u32, class_attr_re(), false, &mut refs);
+        let class_open =
+            collect_attr_refs(line, line_num as u32, class_attr_re(), false, &mut refs);
         let id_open = collect_attr_refs(line, line_num as u32, id_attr_re(), true, &mut refs);
         open_attr = class_open.or(id_open);
     }
@@ -164,7 +171,9 @@ pub fn extract_linked_css(html_text: &str) -> Vec<String> {
         if !rel_stylesheet_re().is_match(tag) {
             continue;
         }
-        let Some(cap) = href_val_re().captures(tag) else { continue };
+        let Some(cap) = href_val_re().captures(tag) else {
+            continue;
+        };
         let href = &cap[1];
         let href = href.split(['?', '#']).next().unwrap_or(href);
         if !href.is_empty() {
@@ -193,13 +202,19 @@ pub struct LinkedStylesheets {
 /// Resolves a page's stylesheet links. Relative hrefs resolve against the
 /// page's directory and root-relative ones (`/css/site.css`) against the
 /// workspace root.
-pub fn linked_stylesheets(html_path: &Path, html_text: &str, root: Option<&Path>) -> LinkedStylesheets {
+pub fn linked_stylesheets(
+    html_path: &Path,
+    html_text: &str,
+    root: Option<&Path>,
+) -> LinkedStylesheets {
     resolve_links(html_path, &extract_linked_css(html_text), root)
 }
 
 fn resolve_links(html_path: &Path, hrefs: &[String], root: Option<&Path>) -> LinkedStylesheets {
     let mut linked = LinkedStylesheets::default();
-    let Some(html_dir) = html_path.parent() else { return linked };
+    let Some(html_dir) = html_path.parent() else {
+        return linked;
+    };
     for href in hrefs {
         let local = if is_network_url(href) {
             None
@@ -303,14 +318,22 @@ impl PageScope {
             let mut index = linked_index.clone().unwrap_or_else(|| global.clone());
             let source_file = html_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             let source_path = html_path.to_string_lossy();
-            let source = Source { file: source_file, path: &source_path };
+            let source = Source {
+                file: source_file,
+                path: &source_path,
+            };
             for (base_line, content) in style_blocks {
                 parse_css_content(&content, base_line, source, &mut index);
             }
             Some(index)
         };
 
-        PageScope { hrefs, linked, linked_index, with_inline }
+        PageScope {
+            hrefs,
+            linked,
+            linked_index,
+            with_inline,
+        }
     }
 
     /// Everything the page sees, or `None` for the global index.
@@ -394,7 +417,10 @@ mod tests {
 
         let linked = linked_stylesheets(&page, html, Some(&dir));
         assert_eq!(linked.reachable.len(), 2);
-        assert_eq!(linked.unresolved, ["https://cdn.example.com/bootstrap.css", "missing.css"]);
+        assert_eq!(
+            linked.unresolved,
+            ["https://cdn.example.com/bootstrap.css", "missing.css"]
+        );
 
         // Without a workspace root, a root-relative link cannot be resolved.
         let linked = linked_stylesheets(&page, html, None);

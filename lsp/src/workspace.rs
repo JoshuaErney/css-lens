@@ -28,7 +28,10 @@ pub fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 }
 
 /// Every file under `root` with one of `extensions`, skipping excluded names.
-pub fn workspace_files<'a>(root: &Path, extensions: &'a [&'a str]) -> impl Iterator<Item = PathBuf> + 'a {
+pub fn workspace_files<'a>(
+    root: &Path,
+    extensions: &'a [&'a str],
+) -> impl Iterator<Item = PathBuf> + 'a {
     WalkDir::new(root)
         .follow_links(false)
         .into_iter()
@@ -56,19 +59,31 @@ pub fn is_workspace_file(root: &Path, path: &Path) -> bool {
 /// to `visitor`, then every open buffer with one of `extensions` that the walk
 /// did not reach (unsaved new files, or files outside the workspace).
 /// Open buffers are preferred over the file on disk.
-pub fn walk_files<F>(root: Option<&Path>, extensions: &[&str], documents: &DocumentMap, mut visitor: F)
-where
+pub fn walk_files<F>(
+    root: Option<&Path>,
+    extensions: &[&str],
+    documents: &DocumentMap,
+    mut visitor: F,
+) where
     F: FnMut(&Url, &str),
 {
     let mut visited: HashSet<Url> = HashSet::new();
-    for path in root.into_iter().flat_map(|root| workspace_files(root, extensions)) {
-        let Ok(uri) = Url::from_file_path(&path) else { continue };
+    for path in root
+        .into_iter()
+        .flat_map(|root| workspace_files(root, extensions))
+    {
+        let Ok(uri) = Url::from_file_path(&path) else {
+            continue;
+        };
         let owned_text;
         let text: &str = if let Some(t) = documents.get(&uri) {
             t.as_str()
         } else {
             match fs::read_to_string(&path) {
-                Ok(t) => { owned_text = t; owned_text.as_str() }
+                Ok(t) => {
+                    owned_text = t;
+                    owned_text.as_str()
+                }
                 Err(_) => continue,
             }
         };
@@ -76,7 +91,9 @@ where
         visited.insert(uri);
     }
     for (uri, text) in documents {
-        let matches = uri.to_file_path().is_ok_and(|p| has_extension(&p, extensions));
+        let matches = uri
+            .to_file_path()
+            .is_ok_and(|p| has_extension(&p, extensions));
         if matches && !visited.contains(uri) {
             visitor(uri, text);
         }
@@ -101,8 +118,14 @@ pub fn workspace_html_refs(
                 locs.push(Location {
                     uri: uri.clone(),
                     range: Range {
-                        start: Position { line: r.line, character: r.col_start },
-                        end: Position { line: r.line, character: r.col_end },
+                        start: Position {
+                            line: r.line,
+                            character: r.col_start,
+                        },
+                        end: Position {
+                            line: r.line,
+                            character: r.col_end,
+                        },
                     },
                 });
             }
@@ -154,7 +177,9 @@ impl WorkspaceIndex {
     }
 
     pub fn remove_html(&mut self, path: &Path) {
-        let Some(old) = self.html_counts.remove(path) else { return };
+        let Some(old) = self.html_counts.remove(path) else {
+            return;
+        };
         for (key, n) in old {
             if let Some(total) = self.usage_counts.get_mut(&key) {
                 *total -= n;
@@ -211,7 +236,10 @@ mod tests {
     fn excluded_paths_are_not_workspace_files() {
         let root = Path::new("/proj");
         assert!(is_workspace_file(root, Path::new("/proj/src/index.html")));
-        assert!(!is_workspace_file(root, Path::new("/proj/node_modules/x/index.html")));
+        assert!(!is_workspace_file(
+            root,
+            Path::new("/proj/node_modules/x/index.html")
+        ));
         assert!(!is_workspace_file(root, Path::new("/proj/.git/index.html")));
         assert!(!is_workspace_file(root, Path::new("/elsewhere/index.html")));
     }
@@ -219,7 +247,10 @@ mod tests {
     #[test]
     fn index_counts_update_per_file() {
         let mut index = WorkspaceIndex::default();
-        index.set_html(PathBuf::from("/a.html"), r#"<div class="btn card" id="hero">"#);
+        index.set_html(
+            PathBuf::from("/a.html"),
+            r#"<div class="btn card" id="hero">"#,
+        );
         index.set_html(PathBuf::from("/b.html"), r#"<div class="btn">"#);
         assert_eq!(index.usage_count("btn"), 2);
         assert_eq!(index.usage_count("#hero"), 1);
