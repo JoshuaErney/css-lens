@@ -35,7 +35,7 @@ Hovering a class name in `class="..."`, an ID in `id="..."`, or a variable name 
 
 ### Diagnostics
 
-- **Undefined class/ID** — class and ID names in HTML are checked against only the CSS files linked from that specific page via `<link rel="stylesheet">` (and their `@import` chains); a class that exists in an unlinked file is still flagged as an error on pages that never load it
+- **Undefined class/ID** — class and ID names in HTML are checked against only the CSS files linked from that specific page via `<link rel="stylesheet">` (relative or root-relative, and their `@import` chains); a class that exists in an unlinked file is still flagged as an error on pages that never load it. When a page also links a stylesheet css-lens can't read (a CDN URL, or a missing or oversized file), unknown names are reported as hints that name that stylesheet
 - **Duplicate selector** — if the same selector is defined more than once in the same CSS file and the same `@media`/`@supports`/`@layer` context, every definition after the first is flagged as a warning; rules that only share a class (`.btn` and `.btn:hover`, or `.card .btn`) are not duplicates
 - **Unused-selector hint** — CSS selectors not referenced in any workspace HTML file (open or not) receive a soft hint that updates as you edit HTML; suppressed when the workspace has no HTML files; also suppressed for classes referenced in plain JavaScript via `classList.add/remove/toggle`, `getElementsByClassName`, or `querySelector`/`querySelectorAll` so vanilla DOM manipulation never triggers false positives
 - **Duplicate class in attribute** — `class="btn btn"` with the same token listed more than once is flagged as a warning at the duplicate occurrence

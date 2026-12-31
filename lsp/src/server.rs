@@ -18,7 +18,7 @@ use serde_json::Value;
 use crate::css::{is_css_path, reload_css_file, reload_keyframes_file, scan_directory, scan_keyframes};
 use crate::diagnostics::{all_html_diagnostics, diagnostics_for_css_duplicates, diagnostics_for_unused, publish_diagnostics};
 use crate::handlers::{code_action, completion, hover, navigation, rename, symbols};
-use crate::html::{build_document_index, build_scoped_index, html_selector_refs, is_html_uri, reachable_css_paths};
+use crate::html::{build_document_index, build_scoped_index, html_selector_refs, is_html_uri, linked_stylesheets};
 use crate::model::{CssIndex, DocumentMap, KeyframesMap};
 use crate::workspace::{has_extension, is_workspace_file, WorkspaceIndex, HTML_EXTENSIONS, JS_EXTENSIONS};
 
@@ -152,7 +152,7 @@ impl ServerState {
         let scoped = if is_html_uri(uri) {
             uri.to_file_path().ok().and_then(|path| {
                 let text = self.documents.get(uri)?;
-                build_document_index(&self.css, &path, text)
+                build_document_index(&self.css, &path, text, self.root.as_deref())
             })
         } else {
             None
@@ -186,12 +186,11 @@ impl ServerState {
     }
 
     fn html_diagnostics(&self, uri: &Url, text: &str) -> Notification {
-        let diag_map = uri.to_file_path().ok().and_then(|path| {
-            let reachable = reachable_css_paths(&path, text);
-            build_scoped_index(&self.css, &reachable)
-        });
-        let effective = diag_map.as_ref().map_or(&self.css.classes, |scoped| &scoped.classes);
-        publish_diagnostics(uri.clone(), all_html_diagnostics(text, uri, effective))
+        let linked = uri.to_file_path().ok().map(|path| linked_stylesheets(&path, text, self.root.as_deref()));
+        let scoped = linked.as_ref().and_then(|l| build_scoped_index(&self.css, &l.reachable));
+        let effective = scoped.as_ref().map_or(&self.css.classes, |scoped| &scoped.classes);
+        let unresolved = linked.as_ref().map_or(&[][..], |l| &l.unresolved[..]);
+        publish_diagnostics(uri.clone(), all_html_diagnostics(text, uri, effective, unresolved))
     }
 
     fn files_changed(&mut self, params: DidChangeWatchedFilesParams, out: &mut Vec<Notification>) {

@@ -4,41 +4,41 @@ use std::path::{Path, PathBuf};
 
 use lsp_server::{RequestId, Response};
 use lsp_types::{
-    CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, DiagnosticSeverity, Position, Range,
-    TextEdit, Url, WorkspaceEdit,
+    CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, Position, Range, TextEdit, Url,
+    WorkspaceEdit,
 };
 use serde_json::json;
 
 use crate::cursor::is_valid_css_ident;
 use crate::css::find_rule_extent;
-use crate::html::{is_reachable, reachable_css_paths};
+use crate::diagnostics::{has_code, UNKNOWN_CLASS, UNKNOWN_ID, UNUSED_SELECTOR};
+use crate::html::{is_reachable, linked_stylesheets};
 use crate::model::{display_key, ClassMap, DocumentMap};
 use crate::server::ServerState;
 
 pub fn code_action(id: RequestId, params: CodeActionParams, state: &ServerState) -> Response {
     let class_map = &state.css.classes;
     let documents = &state.documents;
-    let html_uri = &params.text_document.uri;
+    let doc_uri = &params.text_document.uri;
     let mut actions: Vec<CodeActionOrCommand> = Vec::new();
 
     for diag in &params.context.diagnostics {
-        if diag.source.as_deref() != Some("css-lens") {
-            continue;
-        }
-        if diag.severity != Some(DiagnosticSeverity::ERROR) {
+        // Unknown class/ID, whether reported as an error or (on pages linking
+        // stylesheets css-lens cannot read) as a hint.
+        let is_id = has_code(diag, UNKNOWN_ID);
+        if !is_id && !has_code(diag, UNKNOWN_CLASS) {
             continue;
         }
 
         // Extract selector name from message: "Unknown CSS class 'foo'" or "Unknown CSS id 'bar'".
         let msg = &diag.message;
-        let is_id = msg.contains("Unknown CSS id");
         // Guard against CSS injection — only proceed if the name is a safe identifier.
         let name = match extract_quoted(msg) {
             Some(n) if is_valid_css_ident(&n) => n,
             _ => continue,
         };
 
-        let target_css = match find_target_css_file(html_uri, class_map, documents) {
+        let target_css = match find_target_css_file(doc_uri, class_map, documents, state.root.as_deref()) {
             Some(p) => p,
             None => continue,
         };
@@ -93,9 +93,7 @@ pub fn code_action(id: RequestId, params: CodeActionParams, state: &ServerState)
     // so `hinted_lines` is naturally scoped to the lines the user is acting on.
     let mut hinted_lines: HashSet<u32> = HashSet::new();
     let mut hint_keys: HashSet<String> = HashSet::new();
-    for d in params.context.diagnostics.iter().filter(|d| {
-        d.source.as_deref() == Some("css-lens") && d.severity == Some(DiagnosticSeverity::HINT)
-    }) {
+    for d in params.context.diagnostics.iter().filter(|d| has_code(d, UNUSED_SELECTOR)) {
         hinted_lines.insert(d.range.start.line);
         if let Some(display) = extract_quoted(&d.message) {
             // class_map stores classes without '.' and IDs with '#'.
@@ -110,11 +108,15 @@ pub fn code_action(id: RequestId, params: CodeActionParams, state: &ServerState)
     if !hint_keys.is_empty() {
         // Group hinted keys by (source_path, definition_line), restricted to
         // lines that actually have a HINT diagnostic in this request.
+        // Only rules in the requesting file: the same name may be defined on
+        // the same line number of another stylesheet.
+        let request_path = doc_uri.to_file_path().ok().map(|p| p.to_string_lossy().into_owned());
         let mut rule_blocks: HashMap<(String, u32), HashSet<String>> = HashMap::new();
         for key in &hint_keys {
             if let Some(infos) = class_map.get(key.as_str()) {
                 for info in infos {
-                    if hinted_lines.contains(&info.definition_line) {
+                    let in_request_file = request_path.as_deref() == Some(info.source_path.as_str());
+                    if in_request_file && hinted_lines.contains(&info.definition_line) {
                         rule_blocks
                             .entry((info.source_path.clone(), info.definition_line))
                             .or_default()
@@ -218,11 +220,12 @@ fn extract_quoted(msg: &str) -> Option<String> {
 ///   3. Any CSS file in the same directory (legacy fallback)
 ///   4. Any known CSS file
 fn find_target_css_file(
-    html_uri: &Url,
+    doc_uri: &Url,
     class_map: &ClassMap,
     documents: &DocumentMap,
+    root: Option<&Path>,
 ) -> Option<PathBuf> {
-    let html_path = html_uri.to_file_path().ok()?;
+    let html_path = doc_uri.to_file_path().ok()?;
     let html_dir = html_path.parent()?.to_path_buf();
 
     let css_paths: HashSet<&str> = class_map
@@ -231,8 +234,8 @@ fn find_target_css_file(
         .collect();
 
     // Prefer a CSS file this HTML explicitly links to.
-    if let Some(text) = documents.get(html_uri) {
-        let reachable = reachable_css_paths(&html_path, text);
+    if let Some(text) = documents.get(doc_uri) {
+        let reachable = linked_stylesheets(&html_path, text, root).reachable;
         if !reachable.is_empty() {
             for s in &css_paths {
                 let p = Path::new(s);
