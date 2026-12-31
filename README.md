@@ -56,11 +56,12 @@ Hovering a class name in `class="..."`, an ID in `id="..."`, or a variable name 
 
 - Follows `@import` chains recursively (with cycle detection)
 - Handles `@media`, `@supports`, `@layer`, and other block at-rules via a proper brace-depth-aware parser; tracks `@layer` names so selectors nested inside named layers are attributed correctly
+- Indexes native CSS nesting (`.card { .title { } &.active { } }`), showing the resolved selector (`.card .title`) in hover
 - Extracts class and ID selectors from inside functional pseudo-classes — `:is(.foo, .bar)`, `:has(.child)`, `:where(.group)`, `:not(.active)` — so those names are fully indexed for completions, hover, and diagnostics
 - Extracts both class selectors (`.btn`) and ID selectors (`#hero`)
 - Parses CSS custom properties (`--name: value`) from every rule — including `:root`, `html`, and attribute selectors — for variable completions and hover
 - Parses `@keyframes` names for animation-name completions, hover, and go-to-definition
-- Strips block comments while preserving line numbers
+- Strips block comments while preserving line numbers; commented-out `@import` and `@keyframes` are ignored
 - Skips files larger than 500 KB to avoid stalling on minified bundles
 - Excludes `node_modules` and hidden directories
 

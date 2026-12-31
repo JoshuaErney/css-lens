@@ -11,7 +11,7 @@ use lsp_types::FileChangeType;
 
 use crate::model::{ClassInfo, ClassMap, CssIndex, KeyframeInfo, KeyframesMap, VarInfo, VarMap};
 use crate::regexes::{import_re, keyframes_re};
-use crate::selector::{occurrences_in_selector, selector_names, skip_comment, skip_string};
+use crate::selector::{occurrences_in_selector, selector_names, skip_comment, skip_string, split_selector_list};
 use crate::workspace::workspace_files;
 
 /// Skips CSS files larger than 500 KB to avoid stalling on minified files.
@@ -32,11 +32,13 @@ pub struct Source<'a> {
     pub path: &'a str,
 }
 
-/// The at-rule context a rule is nested inside.
+/// The context a rule is nested inside: enclosing at-rules and, for CSS
+/// nesting, the resolved selector of the enclosing style rule.
 #[derive(Clone, Copy, Default)]
 struct Scope<'a> {
     media_query: Option<&'a str>,
     layer: Option<&'a str>,
+    parent: Option<&'a str>,
 }
 
 pub fn scan_directory(root: &Path, index: &mut CssIndex) {
@@ -154,7 +156,7 @@ fn parse_rules_at_level<'a>(
                     i = advance_past_block(bytes, i + 1);
                     let block = &content[block_start..i];
                     let block_base = base_line + byte_offset_to_line(content, block_start);
-                    parse_rules_at_level(block, block_base, Scope { media_query, layer }, source, index);
+                    parse_rules_at_level(block, block_base, Scope { media_query, layer, ..scope }, source, index);
                     i += 1;
                 } else if !pending.is_empty() {
                     let trim_offset = raw_chunk.len() - raw_chunk.trim_start().len();
@@ -162,14 +164,19 @@ fn parse_rules_at_level<'a>(
 
                     let props_start = i + 1;
                     i = advance_past_block(bytes, i + 1);
-                    let properties = content[props_start..i].trim();
+                    let body = &content[props_start..i];
+                    let properties = body.trim();
 
                     if !properties.is_empty() {
-                        process_selector(pending, properties, definition_line, scope, source, &mut index.classes);
+                        let selector = resolve_nested(pending, scope.parent);
+                        process_selector(pending, &selector, properties, definition_line, scope, source, &mut index.classes);
                         // Custom properties are indexed from every rule, including
                         // ones with no class or ID selector such as `:root`.
                         let body_line = base_line + byte_offset_to_line(content, props_start);
-                        collect_custom_properties(pending, &content[props_start..i], body_line, source, &mut index.vars);
+                        collect_custom_properties(&selector, body, body_line, source, &mut index.vars);
+                        // CSS nesting: rules inside this one's body.
+                        let nested = Scope { parent: Some(&selector), ..scope };
+                        parse_rules_at_level(body, body_line, nested, source, index);
                     }
                     i += 1;
                 } else {
@@ -211,16 +218,33 @@ fn advance_past_block(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
+/// The selector a nested rule matches: `&` stands for the parent, and a
+/// selector without `&` is a descendant of it (`.title` in `.card` →
+/// `.card .title`). A parent selector list is wrapped in `:is()`.
+fn resolve_nested(selector: &str, parent: Option<&str>) -> String {
+    let selector = selector.trim();
+    let Some(parent) = parent else { return selector.to_string() };
+    let parent = if split_selector_list(parent).len() > 1 { format!(":is({parent})") } else { parent.to_string() };
+    split_selector_list(selector)
+        .into_iter()
+        .map(|part| if part.contains('&') { part.replace('&', &parent) } else { format!("{parent} {part}") })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Records each class and ID named in `selector_raw` as defined by this rule.
+/// `selector_display` is the selector shown in hover: for a nested rule, the
+/// resolved one. Names come from the rule's own selector only, so a nested rule
+/// is not counted as another definition of its parent's classes.
 fn process_selector(
     selector_raw: &str,
+    selector_display: &str,
     properties: &str,
     definition_line: u32,
     scope: Scope,
     source: Source,
     class_map: &mut ClassMap,
 ) {
-    // Use the full raw selector for display (shows :hover, ::before, :is() context, etc.)
-    let selector_display = selector_raw.trim().to_string();
     // A name listed twice in one rule (`.btn, .btn:hover`) is still one definition.
     let mut added: HashSet<String> = HashSet::new();
     let mut add = |name: String| {
@@ -229,7 +253,7 @@ fn process_selector(
         }
         class_map.entry(name).or_default().push(ClassInfo {
             properties: properties.to_string(),
-            selector: selector_display.clone(),
+            selector: selector_display.to_string(),
             media_query: scope.media_query.map(str::to_string),
             layer: scope.layer.map(str::to_string),
             source_file: source.file.to_string(),
@@ -306,9 +330,10 @@ fn split_declarations(body: &str) -> Vec<(usize, &str)> {
     decls
 }
 
+/// Local `@import` targets, skipping commented-out imports.
 pub fn extract_imports(content: &str) -> Vec<String> {
     import_re()
-        .captures_iter(content)
+        .captures_iter(&strip_comments(content))
         .filter_map(|cap| cap.get(1))
         .map(|m| m.as_str().to_string())
         .filter(|p| {
@@ -431,12 +456,15 @@ fn scan_keyframes_file_inner(path: &Path, keyframes_map: &mut KeyframesMap, visi
     };
     let source_file = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
     let source_path = path.to_string_lossy().into_owned();
-    for cap in keyframes_re().captures_iter(&content) {
+    // Comments are blanked (keeping line breaks) so commented-out
+    // `@keyframes` are not indexed and line numbers stay correct.
+    let stripped = strip_comments(&content);
+    for cap in keyframes_re().captures_iter(&stripped) {
         let Some(whole) = cap.get(0) else { continue };
         keyframes_map.insert(cap[1].to_string(), KeyframeInfo {
             source_file: source_file.clone(),
             source_path: source_path.clone(),
-            definition_line: byte_offset_to_line(&content, whole.start()),
+            definition_line: byte_offset_to_line(&stripped, whole.start()),
         });
     }
     let parent = path.parent().unwrap_or(Path::new("."));
@@ -648,6 +676,29 @@ mod tests {
         let vars = parse_index(":root { --bg: white; }\n[data-theme=dark] { --bg: black; }").vars;
         let values: Vec<&str> = vars["--bg"].iter().map(|v| v.value.as_str()).collect();
         assert_eq!(values, ["white", "black"]);
+    }
+
+    #[test]
+    fn nested_rules_are_indexed_with_resolved_selectors() {
+        let map = parse(".card {\n  color: red;\n  .title { font-weight: bold; }\n  &.active, &:hover { color: blue; }\n  @media (min-width: 1px) { > .icon { width: 1px; } }\n}");
+        assert_eq!(map["title"][0].selector, ".card .title");
+        assert_eq!(map["title"][0].definition_line, 2);
+        assert_eq!(map["active"][0].selector, ".card.active, .card:hover");
+        assert_eq!(map["icon"][0].selector, ".card > .icon");
+        assert_eq!(map["icon"][0].media_query.as_deref(), Some("@media (min-width: 1px)"));
+        // The nested rules are not extra definitions of `.card`.
+        assert_eq!(map["card"].len(), 1);
+    }
+
+    #[test]
+    fn nesting_inside_a_selector_list_uses_is() {
+        let map = parse(".a, .b { .c { color: red; } }");
+        assert_eq!(map["c"][0].selector, ":is(.a, .b) .c");
+    }
+
+    #[test]
+    fn commented_imports_are_not_followed() {
+        assert_eq!(extract_imports("/* @import \"old.css\"; */\n@import \"new.css\";"), ["new.css"]);
     }
 
     #[test]
