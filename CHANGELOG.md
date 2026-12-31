@@ -28,6 +28,17 @@ Format: [Semantic Versioning](https://semver.org) — `MAJOR.MINOR.PATCH`
   completions, hover, go-to-definition, and diagnostics; hover shows the
   resolved selector, such as `.card .title`
 
+### Changed
+- **Page-scoped keyframes and custom-property hover** — on a page that links
+  stylesheets, `animation-name` completions, hover, and go-to-definition, and
+  hover on `var(--name)` in `style=""`, now use only the linked stylesheets and
+  the page's own `<style>` blocks, as class completions and diagnostics already
+  did; pages with no `<link>` tags still see every stylesheet
+- **Faster hover and typing in HTML** — each open page's stylesheet scope is
+  resolved once and kept until its `<link>` tags or a stylesheet change, so
+  hover, completion, go-to-definition, and diagnostics no longer re-read CSS
+  from disk on every request or keystroke
+
 ### Fixed
 - **Duplicate-selector false positives** — the warning compared class names, so
   `.btn:hover`, `.card .btn`, or `.btn, .btn:focus` were flagged as redefining
@@ -89,6 +100,17 @@ Format: [Semantic Versioning](https://semver.org) — `MAJOR.MINOR.PATCH`
 - **"Remove unused rule" could edit another file** — a rule with the same name
   on the same line number of another stylesheet could be targeted; only rules in
   the requesting file are removed now
+- **Code lens disagreed with unused hints** — a class used only from
+  JavaScript, or only in an open HTML file outside the workspace, showed
+  "unused" in the code lens without a hint; the lens now counts the same usage
+  the hints do and shows "used in JavaScript" for JS-only classes
+- **Quick fixes depended on message wording** — unknown-selector and
+  unused-selector diagnostics now carry the selector in their `data`, and
+  quick fixes read it from there (falling back to the message for clients that
+  do not send `data` back)
+- **"Create CSS class" used the saved copy of the stylesheet** — the new rule
+  is now appended after the end of the open buffer, and the target stylesheet
+  is chosen the same way every time
 
 ## [0.11.0] — 2026-10-23
 
