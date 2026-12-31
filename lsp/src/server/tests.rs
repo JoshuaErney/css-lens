@@ -945,3 +945,22 @@ fn inline_keyframes_have_page_line_numbers() {
     let info = &state.doc_maps(&page).keyframes["fade"][0];
     assert_eq!(info.definition_line, 2);
 }
+
+#[test]
+fn keyframes_are_scoped_to_linked_stylesheets() {
+    let ws = TempWorkspace::new();
+    ws.write("linked.css", "@keyframes fade { }").write("other.css", "@keyframes spin { }");
+    let mut state = ws.server();
+    let page = ws.uri("page.html");
+    let html = "<link rel=\"stylesheet\" href=\"linked.css\">\n\
+                <style>@keyframes pulse { }</style>\n\
+                <div style=\"animation-name: spin\">";
+    open(&mut state, &page, html);
+
+    let mut names = labels(&request(&state, "textDocument/completion", at(&page, 2, 28)));
+    names.sort();
+    assert_eq!(names, ["fade", "pulse"]);
+    // `spin` lives in a stylesheet the page does not link.
+    assert_eq!(request(&state, "textDocument/hover", at(&page, 2, 30)), Value::Null);
+    assert_eq!(request(&state, "textDocument/definition", at(&page, 2, 30)), Value::Null);
+}

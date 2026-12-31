@@ -113,8 +113,7 @@ pub fn completion(id: RequestId, params: CompletionParams, state: &ServerState, 
                 }
                 // animation-name → offer @keyframes names
                 if property == "animation-name" {
-                    let items = state
-                        .css
+                    let items = maps
                         .keyframes
                         .iter()
                         .filter(|(name, _)| prefix.is_empty() || name.to_lowercase().starts_with(&prefix_lower))

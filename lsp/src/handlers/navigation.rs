@@ -23,7 +23,7 @@ pub fn definition(id: RequestId, params: GotoDefinitionParams, state: &ServerSta
             if property == "animation-name" {
                 let name = cursor_context(text, pos).and_then(|(_, line, col)| word_at_ctx(line, col));
                 let loc = name
-                    .and_then(|n| state.css.keyframes.get(&n)?.last())
+                    .and_then(|n| maps.keyframes.get(&n)?.last())
                     .and_then(|info| {
                         Some(Location {
                             uri: Url::from_file_path(&info.source_path).ok()?,
