@@ -7,7 +7,7 @@ use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use lsp_types::FileChangeType;
+use lsp_types::{FileChangeType, Url};
 
 use crate::model::{ClassInfo, ClassMap, CssIndex, KeyframeInfo, VarInfo, VarMap};
 use crate::regexes::{import_re, keyframes_re};
@@ -27,11 +27,55 @@ pub fn is_css_path(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "css")
 }
 
+/// True for `http://`, `https://` and protocol-relative `//` URLs, which
+/// css-lens never reads.
+pub fn is_network_url(href: &str) -> bool {
+    href.starts_with("http://") || href.starts_with("https://") || href.starts_with("//")
+}
+
 /// The file a parsed rule came from.
 #[derive(Clone, Copy)]
 pub struct Source<'a> {
     pub file: &'a str,
     pub path: &'a str,
+}
+
+/// The owned file name and path that a `Source` borrows.
+pub struct SourceName {
+    file: String,
+    path: String,
+}
+
+impl SourceName {
+    pub fn of_path(path: &Path) -> Self {
+        SourceName {
+            file: path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string(),
+            path: path.to_string_lossy().into_owned(),
+        }
+    }
+
+    /// The source for a document: its file path, or for a URI with none (an
+    /// unsaved `untitled:` buffer) the last path segment and the URI itself.
+    pub fn of_uri(uri: &Url) -> Self {
+        match uri.to_file_path() {
+            Ok(path) => Self::of_path(&path),
+            Err(_) => SourceName {
+                file: uri.path().rsplit('/').next().unwrap_or("").to_string(),
+                path: uri.to_string(),
+            },
+        }
+    }
+
+    pub fn source(&self) -> Source<'_> {
+        Source {
+            file: &self.file,
+            path: &self.path,
+        }
+    }
 }
 
 /// The context a rule is nested inside: enclosing at-rules and, for CSS
@@ -76,17 +120,7 @@ pub fn reload_css_file(path: &Path, typ: FileChangeType, index: &mut CssIndex) {
 /// Indexes `path` and every stylesheet it `@import`s.
 fn parse_css_file(path: &Path, index: &mut CssIndex, visited: &mut HashSet<PathBuf>) {
     walk_imports(path, visited, &mut |path, content| {
-        let source_file = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let source_path = path.to_string_lossy();
-        parse_css_content(
-            content,
-            0,
-            Source {
-                file: source_file,
-                path: &source_path,
-            },
-            index,
-        );
+        parse_css_content(content, 0, SourceName::of_path(path).source(), index);
     });
 }
 
@@ -440,10 +474,7 @@ pub fn extract_imports(content: &str) -> Vec<String> {
         .filter(|p| {
             // Reject network URLs and absolute paths to prevent reading files
             // outside the project tree via @import.
-            !p.starts_with("http://")
-                && !p.starts_with("https://")
-                && !p.starts_with("//")
-                && !Path::new(p).is_absolute()
+            !is_network_url(p) && !Path::new(p).is_absolute()
         })
         .map(|mut p| {
             if !p.contains('.') {
@@ -495,7 +526,7 @@ fn byte_offset_to_line(content: &str, offset: usize) -> u32 {
 // Selector occurrences (rename)
 // ---------------------------------------------------------------------------
 
-/// Byte ranges of every occurrence of `key` (a class_map key: bare class name
+/// Byte ranges of every occurrence of `key` (a selector key: bare class name
 /// or `#`-prefixed ID) in the rule selectors of a stylesheet. Each range covers
 /// the name only, without its `.`/`#`.
 ///

@@ -12,7 +12,7 @@ pub fn definition(
     id: RequestId,
     params: GotoDefinitionParams,
     state: &ServerState,
-    maps: &CssIndex,
+    scope: &CssIndex,
 ) -> Response {
     let uri = &params.text_document_position_params.text_document.uri;
     let pos = params.text_document_position_params.position;
@@ -29,7 +29,7 @@ pub fn definition(
                 let name =
                     cursor_context(text, pos).and_then(|(_, line, col)| word_at_ctx(line, col));
                 let loc = name
-                    .and_then(|n| maps.keyframes.get(&n)?.last())
+                    .and_then(|n| scope.keyframes.get(&n)?.last())
                     .and_then(|info| {
                         Some(Location {
                             uri: Url::from_file_path(&info.source_path).ok()?,
@@ -53,7 +53,7 @@ pub fn definition(
         None => return Response::new_ok(id, json!(null)),
     };
 
-    let infos = match maps.classes.get(&lookup_key) {
+    let infos = match scope.classes.get(&lookup_key) {
         Some(v) if !v.is_empty() => v,
         _ => return Response::new_ok(id, json!(null)),
     };

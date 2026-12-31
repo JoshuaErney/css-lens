@@ -21,7 +21,7 @@ pub fn document_symbol(
     state: &ServerState,
 ) -> Response {
     let uri = &params.text_document.uri;
-    // Only CSS files get outline symbols from class_map.
+    // Only CSS files get outline symbols, from the class map.
     let source_path = match css_source_path(uri) {
         Some(p) => p,
         None => return Response::new_ok(id, json!([])),
@@ -114,13 +114,15 @@ pub fn code_lens(id: RequestId, params: CodeLensParams, state: &ServerState) -> 
         None => return Response::new_ok(id, json!([])),
     };
 
+    let usage = state.usage();
     let mut lenses: Vec<CodeLens> = Vec::new();
     for (name, infos) in &state.css.classes {
         for info in infos {
             if info.source_path != source_path {
                 continue;
             }
-            let title = match state.index.usage_count(name) {
+            let title = match usage.html_count(name) {
+                0 if usage.in_js(name) => "used in JavaScript".to_string(),
                 0 => "unused".to_string(),
                 1 => "used 1 time".to_string(),
                 n => format!("used {n} times"),

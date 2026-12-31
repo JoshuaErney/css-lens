@@ -9,10 +9,9 @@ use lsp_types::{
 };
 use serde_json::json;
 
-use crate::css::{parse_css_content, Source};
 use crate::cursor::utf16_col;
-use crate::html::{attr_value_extent, extract_style_blocks, html_selector_refs};
-use crate::model::{display_key, line_start, ClassMap, CssIndex};
+use crate::html::{attr_value_extent, html_selector_refs};
+use crate::model::{display_key, line_start, ClassMap};
 use crate::regexes::class_attr_re;
 
 // Stable diagnostic codes. Code actions match on these rather than on
@@ -40,6 +39,18 @@ fn diagnostic(
     }
 }
 
+/// Records the selector key (bare class name or `#`-prefixed ID) a diagnostic
+/// is about, so code actions need not parse it back out of the message.
+fn with_key(mut diag: Diagnostic, key: &str) -> Diagnostic {
+    diag.data = Some(json!({ "key": key }));
+    diag
+}
+
+/// The selector key recorded by `with_key`, if the client sent it back.
+pub fn diagnostic_key(diag: &Diagnostic) -> Option<&str> {
+    diag.data.as_ref()?.get("key")?.as_str()
+}
+
 /// True when `diag` is a css-lens diagnostic with the given code.
 pub fn has_code(diag: &Diagnostic, code: &str) -> bool {
     diag.source.as_deref() == Some("css-lens")
@@ -58,51 +69,22 @@ pub fn publish_diagnostics(uri: Url, diagnostics: Vec<Diagnostic>) -> lsp_server
     }
 }
 
-/// Diagnostics for an HTML page. `unresolved` lists the page's linked
-/// stylesheets css-lens cannot read (see `LinkedStylesheets`); when there are
-/// any, unknown classes and IDs may be defined there, so they are reported as
-/// hints rather than errors.
+/// Diagnostics for an HTML page, judged against `known`: every class and ID
+/// the page can see, inline `<style>` blocks included. `unresolved` lists the
+/// page's linked stylesheets css-lens cannot read (see `LinkedStylesheets`);
+/// when there are any, unknown classes and IDs may be defined there, so they
+/// are reported as hints rather than errors.
 pub fn all_html_diagnostics(
     text: &str,
-    html_uri: &Url,
-    class_map: &ClassMap,
+    known: &ClassMap,
     unresolved: &[String],
 ) -> Vec<Diagnostic> {
-    let mut diags = diagnostics_for_html(text, html_uri, class_map, unresolved);
+    let mut diags = diagnostics_for_html(text, known, unresolved);
     diags.extend(diagnostics_for_duplicate_classes(text));
     diags
 }
 
-fn diagnostics_for_html(
-    text: &str,
-    html_uri: &Url,
-    class_map: &ClassMap,
-    unresolved: &[String],
-) -> Vec<Diagnostic> {
-    // Parse inline <style> blocks for any URI scheme (file://, untitled:, etc.).
-    let mut inline = CssIndex::default();
-    let (source_file, source_path) = match html_uri.to_file_path() {
-        Ok(p) => (
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .to_string(),
-            p.to_string_lossy().into_owned(),
-        ),
-        Err(_) => {
-            let path_str = html_uri.path();
-            let file = path_str.rsplit('/').next().unwrap_or("").to_string();
-            (file, html_uri.to_string())
-        }
-    };
-    let source = Source {
-        file: &source_file,
-        path: &source_path,
-    };
-    for (base_line, content) in extract_style_blocks(text) {
-        parse_css_content(&content, base_line, source, &mut inline);
-    }
-
+fn diagnostics_for_html(text: &str, known: &ClassMap, unresolved: &[String]) -> Vec<Diagnostic> {
     let (severity, maybe_from) = match unresolved {
         [] => (DiagnosticSeverity::ERROR, String::new()),
         [one] => (
@@ -122,8 +104,8 @@ fn diagnostics_for_html(
     html_selector_refs(text)
         .into_iter()
         .filter_map(|r| {
-            let lookup = r.key();
-            if class_map.contains_key(&lookup) || inline.classes.contains_key(&lookup) {
+            let key = r.key();
+            if known.contains_key(&key) {
                 return None;
             }
             let (kind, code) = if r.is_id {
@@ -131,21 +113,10 @@ fn diagnostics_for_html(
             } else {
                 ("class", UNKNOWN_CLASS)
             };
-            let range = Range {
-                start: Position {
-                    line: r.line,
-                    character: r.col_start,
-                },
-                end: Position {
-                    line: r.line,
-                    character: r.col_end,
-                },
-            };
-            Some(diagnostic(
-                range,
-                severity,
-                code,
-                format!("Unknown CSS {kind} '{}'{maybe_from}", r.name),
+            let message = format!("Unknown CSS {kind} '{}'{maybe_from}", r.name);
+            Some(with_key(
+                diagnostic(r.range(), severity, code, message),
+                &key,
             ))
         })
         .collect()
@@ -324,11 +295,14 @@ pub fn diagnostics_for_unused(
         for info in infos {
             out.entry(info.source_path.clone())
                 .or_default()
-                .push(diagnostic(
-                    line_start(info.definition_line),
-                    DiagnosticSeverity::HINT,
-                    UNUSED_SELECTOR,
-                    format!("'{display}' is not used in any HTML file"),
+                .push(with_key(
+                    diagnostic(
+                        line_start(info.definition_line),
+                        DiagnosticSeverity::HINT,
+                        UNUSED_SELECTOR,
+                        format!("'{display}' is not used in any HTML file"),
+                    ),
+                    name,
                 ));
         }
     }

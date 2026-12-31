@@ -2,11 +2,12 @@
 // Workspace file discovery and the incremental usage index
 // ---------------------------------------------------------------------------
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use lsp_types::{Location, Position, Range, Url};
+use lsp_types::{Location, Url};
 use walkdir::{DirEntry, WalkDir};
 
 use crate::html::html_selector_refs;
@@ -51,6 +52,19 @@ pub fn is_workspace_file(root: &Path, path: &Path) -> bool {
     })
 }
 
+/// The text of the document at `uri` (whose file is `path`): its open buffer
+/// when there is one, otherwise the file on disk.
+pub fn document_text<'a>(
+    documents: &'a DocumentMap,
+    uri: &Url,
+    path: &Path,
+) -> Option<Cow<'a, str>> {
+    match documents.get(uri) {
+        Some(text) => Some(Cow::Borrowed(text)),
+        None => fs::read_to_string(path).ok().map(Cow::Owned),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Workspace file scanning (references + rename)
 // ---------------------------------------------------------------------------
@@ -75,19 +89,10 @@ pub fn walk_files<F>(
         let Ok(uri) = Url::from_file_path(&path) else {
             continue;
         };
-        let owned_text;
-        let text: &str = if let Some(t) = documents.get(&uri) {
-            t.as_str()
-        } else {
-            match fs::read_to_string(&path) {
-                Ok(t) => {
-                    owned_text = t;
-                    owned_text.as_str()
-                }
-                Err(_) => continue,
-            }
+        let Some(text) = document_text(documents, &uri, &path) else {
+            continue;
         };
-        visitor(&uri, text);
+        visitor(&uri, &text);
         visited.insert(uri);
     }
     for (uri, text) in documents {
@@ -117,16 +122,7 @@ pub fn workspace_html_refs(
             if r.is_id == is_id && r.name == bare {
                 locs.push(Location {
                     uri: uri.clone(),
-                    range: Range {
-                        start: Position {
-                            line: r.line,
-                            character: r.col_start,
-                        },
-                        end: Position {
-                            line: r.line,
-                            character: r.col_end,
-                        },
-                    },
+                    range: r.range(),
                 });
             }
         }
@@ -144,7 +140,7 @@ pub fn workspace_html_refs(
 /// saves never trigger a full workspace walk.
 #[derive(Default)]
 pub struct WorkspaceIndex {
-    /// Per-file usage counts, keyed by class_map key.
+    /// Per-file usage counts, keyed by selector key.
     html_counts: HashMap<PathBuf, HashMap<String, usize>>,
     /// Sum of `html_counts` across all files.
     usage_counts: HashMap<String, usize>,
