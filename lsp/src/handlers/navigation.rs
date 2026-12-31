@@ -4,11 +4,11 @@ use serde_json::json;
 
 use super::attr_key_at;
 use crate::cursor::{cursor_context, in_style_attribute, style_context, word_at_ctx, StyleContext};
-use crate::model::line_start;
-use crate::server::{DocMaps, ServerState};
+use crate::model::{line_start, CssIndex};
+use crate::server::ServerState;
 use crate::workspace::workspace_html_refs;
 
-pub fn definition(id: RequestId, params: GotoDefinitionParams, state: &ServerState, maps: &DocMaps) -> Response {
+pub fn definition(id: RequestId, params: GotoDefinitionParams, state: &ServerState, maps: &CssIndex) -> Response {
     let uri = &params.text_document_position_params.text_document.uri;
     let pos = params.text_document_position_params.position;
 
@@ -23,7 +23,7 @@ pub fn definition(id: RequestId, params: GotoDefinitionParams, state: &ServerSta
             if property == "animation-name" {
                 let name = cursor_context(text, pos).and_then(|(_, line, col)| word_at_ctx(line, col));
                 let loc = name
-                    .and_then(|n| state.keyframes_map.get(&n))
+                    .and_then(|n| state.css.keyframes.get(&n)?.last())
                     .and_then(|info| {
                         Some(Location {
                             uri: Url::from_file_path(&info.source_path).ok()?,

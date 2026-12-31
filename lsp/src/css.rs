@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use lsp_types::FileChangeType;
 
-use crate::model::{ClassInfo, ClassMap, CssIndex, KeyframeInfo, KeyframesMap, VarInfo, VarMap};
+use crate::model::{ClassInfo, ClassMap, CssIndex, KeyframeInfo, VarInfo, VarMap};
 use crate::regexes::{import_re, keyframes_re};
 use crate::selector::{occurrences_in_selector, selector_names, skip_comment, skip_string, split_selector_list};
 use crate::workspace::workspace_files;
@@ -48,7 +48,7 @@ pub fn scan_directory(root: &Path, index: &mut CssIndex) {
     // warnings for every class in the imported file.
     let mut visited: HashSet<PathBuf> = HashSet::new();
     for path in workspace_files(root, &["css"]) {
-        parse_css_file_inner(&path, index, &mut visited);
+        parse_css_file(&path, index, &mut visited);
     }
 }
 
@@ -56,7 +56,7 @@ pub fn scan_directory(root: &Path, index: &mut CssIndex) {
 ///
 /// Every other already-indexed file is pre-seeded into the visited set so the
 /// changed file's `@import`s are not parsed again — otherwise each save would
-/// add a second copy of every selector in the imported files.
+/// add a second copy of every definition in the imported files.
 pub fn reload_css_file(path: &Path, typ: FileChangeType, index: &mut CssIndex) {
     index.remove_source(&path.to_string_lossy());
 
@@ -68,46 +68,59 @@ pub fn reload_css_file(path: &Path, typ: FileChangeType, index: &mut CssIndex) {
         .into_iter()
         .filter_map(|p| Path::new(p).canonicalize().ok())
         .collect();
-    parse_css_file_inner(path, index, &mut visited);
+    parse_css_file(path, index, &mut visited);
 }
 
-fn parse_css_file_inner(path: &Path, index: &mut CssIndex, visited: &mut HashSet<PathBuf>) {
-    // Skip files that are too large (e.g. minified bundles).
+/// Indexes `path` and every stylesheet it `@import`s.
+fn parse_css_file(path: &Path, index: &mut CssIndex, visited: &mut HashSet<PathBuf>) {
+    walk_imports(path, visited, &mut |path, content| {
+        let source_file = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let source_path = path.to_string_lossy();
+        parse_css_content(content, 0, Source { file: source_file, path: &source_path }, index);
+    });
+}
+
+/// Visits `path` and, depth first, every local stylesheet it `@import`s,
+/// passing each file's path and contents to `visit`.
+///
+/// Files over the size limit (e.g. minified bundles) and missing files are
+/// skipped. Each file's canonical path is added to `visited` before it is read,
+/// and files already there are skipped, so a set shared across several calls
+/// visits every file once.
+pub fn walk_imports(path: &Path, visited: &mut HashSet<PathBuf>, visit: &mut impl FnMut(&Path, &str)) {
     if is_too_large(path) {
         return;
     }
-
-    let canonical = match path.canonicalize() {
-        Ok(p) => p,
-        Err(_) => return,
-    };
+    let Ok(canonical) = path.canonicalize() else { return };
     if !visited.insert(canonical) {
         return;
     }
-
-    let source_file = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("")
-        .to_string();
-    let source_path = path.to_string_lossy().into_owned();
-
-    let content = match fs::read_to_string(path) {
-        Ok(c) => c,
-        Err(_) => return,
-    };
-
-    parse_css_content(&content, 0, Source { file: &source_file, path: &source_path }, index);
+    let Ok(content) = fs::read_to_string(path) else { return };
+    visit(path, &content);
 
     let parent = path.parent().unwrap_or(Path::new("."));
     for import_path in extract_imports(&content) {
-        parse_css_file_inner(&parent.join(&import_path), index, visited);
+        walk_imports(&parent.join(&import_path), visited, visit);
     }
 }
 
 pub fn parse_css_content(content: &str, base_line: u32, source: Source, index: &mut CssIndex) {
+    // Comments are blanked (keeping line breaks) so commented-out rules and
+    // `@keyframes` are not indexed and line numbers stay correct.
     let stripped = strip_comments(content);
     parse_rules_at_level(&stripped, base_line, Scope::default(), source, index);
+    parse_keyframes(&stripped, base_line, source, index);
+}
+
+fn parse_keyframes(stripped: &str, base_line: u32, source: Source, index: &mut CssIndex) {
+    for cap in keyframes_re().captures_iter(stripped) {
+        let Some(whole) = cap.get(0) else { continue };
+        index.keyframes.entry(cap[1].to_string()).or_default().push(KeyframeInfo {
+            source_file: source.file.to_string(),
+            source_path: source.path.to_string(),
+            definition_line: base_line + byte_offset_to_line(stripped, whole.start()),
+        });
+    }
 }
 
 fn parse_rules_at_level<'a>(
@@ -422,64 +435,6 @@ pub fn selector_occurrences(css: &str, key: &str) -> Vec<Range<usize>> {
         i += 1;
     }
     out
-}
-
-// ---------------------------------------------------------------------------
-// @keyframes
-// ---------------------------------------------------------------------------
-
-pub fn scan_keyframes(root: &Path) -> KeyframesMap {
-    let mut map = KeyframesMap::new();
-    let mut visited: HashSet<PathBuf> = HashSet::new();
-    for path in workspace_files(root, &["css"]) {
-        scan_keyframes_file_inner(&path, &mut map, &mut visited);
-    }
-    map
-}
-
-/// Scans `path` for `@keyframes` declarations and follows `@import` chains,
-/// mirroring the `visited`-set dedup that `parse_css_file_inner` uses.
-fn scan_keyframes_file_inner(path: &Path, keyframes_map: &mut KeyframesMap, visited: &mut HashSet<PathBuf>) {
-    if is_too_large(path) {
-        return;
-    }
-    let canonical = match path.canonicalize() {
-        Ok(p) => p,
-        Err(_) => return,
-    };
-    if !visited.insert(canonical) {
-        return;
-    }
-    let content = match fs::read_to_string(path) {
-        Ok(c) => c,
-        Err(_) => return,
-    };
-    let source_file = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-    let source_path = path.to_string_lossy().into_owned();
-    // Comments are blanked (keeping line breaks) so commented-out
-    // `@keyframes` are not indexed and line numbers stay correct.
-    let stripped = strip_comments(&content);
-    for cap in keyframes_re().captures_iter(&stripped) {
-        let Some(whole) = cap.get(0) else { continue };
-        keyframes_map.insert(cap[1].to_string(), KeyframeInfo {
-            source_file: source_file.clone(),
-            source_path: source_path.clone(),
-            definition_line: byte_offset_to_line(&stripped, whole.start()),
-        });
-    }
-    let parent = path.parent().unwrap_or(Path::new("."));
-    for import_path in extract_imports(&content) {
-        scan_keyframes_file_inner(&parent.join(&import_path), keyframes_map, visited);
-    }
-}
-
-/// Re-scans one CSS file (and its imports) for keyframes after it changes.
-pub fn reload_keyframes_file(path: &Path, typ: FileChangeType, keyframes_map: &mut KeyframesMap) {
-    let source_path = path.to_string_lossy().into_owned();
-    keyframes_map.retain(|_, info| info.source_path != source_path);
-    if typ == FileChangeType::CREATED || typ == FileChangeType::CHANGED {
-        scan_keyframes_file_inner(path, keyframes_map, &mut HashSet::new());
-    }
 }
 
 // ---------------------------------------------------------------------------

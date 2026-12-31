@@ -5,12 +5,12 @@ use lsp_types::{Hover, HoverContents, HoverParams, MarkupContent, MarkupKind};
 use serde_json::json;
 
 use crate::cursor::{cursor_context, in_attr_before, style_context, word_at_ctx, StyleContext};
-use crate::model::VarInfo;
+use crate::model::{CssIndex, VarInfo};
 use crate::regexes::{class_attr_re, color_re, id_attr_re, style_attr_re};
 use crate::selector::{occurrences_in_selector, specificity, split_selector_list, Specificity};
-use crate::server::{DocMaps, ServerState};
+use crate::server::ServerState;
 
-pub fn hover(id: RequestId, params: HoverParams, state: &ServerState, maps: &DocMaps) -> Response {
+pub fn hover(id: RequestId, params: HoverParams, state: &ServerState, maps: &CssIndex) -> Response {
     let uri = &params.text_document_position_params.text_document.uri;
     let pos = params.text_document_position_params.position;
 
@@ -53,7 +53,7 @@ pub fn hover(id: RequestId, params: HoverParams, state: &ServerState, maps: &Doc
         // animation-name value hover
         if let (Some(name), StyleContext::PropertyValue { property, .. }) = (word.as_deref(), style_context(text, pos)) {
             if property == "animation-name" {
-                if let Some(info) = state.keyframes_map.get(name) {
+                if let Some(info) = state.css.keyframes.get(name).and_then(|defs| defs.last()) {
                     return markdown(
                         id,
                         format!("**@keyframes {name}** — {}:{}", info.source_file, info.definition_line + 1),

@@ -885,3 +885,63 @@ fn saving_a_css_file_refreshes_custom_properties() {
     // The variables-only import must not be parsed a second time.
     assert_eq!(state.css.vars["--space"].len(), 1);
 }
+
+// ── Page scopes and keyframes ────────────────────────────────────────────────
+
+#[test]
+fn editing_a_link_rescopes_the_page() {
+    let ws = TempWorkspace::new();
+    ws.write("a.css", ".a { color: red; }").write("b.css", ".b { color: blue; }");
+    let mut state = ws.server();
+    let page = ws.uri("page.html");
+
+    open(&mut state, &page, "<link rel=\"stylesheet\" href=\"a.css\">\n<div class=\"b\"></div>");
+    let out = change(&mut state, &page, "<link rel=\"stylesheet\" href=\"b.css\">\n<div class=\"b\"></div>");
+    assert_eq!(published(&out, &page), Some(vec![]));
+}
+
+#[test]
+fn creating_a_linked_stylesheet_rescopes_open_pages() {
+    let ws = TempWorkspace::new();
+    ws.write("other.css", ".other { }");
+    let mut state = ws.server();
+    let page = ws.uri("page.html");
+
+    let out = open(&mut state, &page, "<link rel=\"stylesheet\" href=\"a.css\">\n<div class=\"a other\"></div>");
+    assert_eq!(published(&out, &page).unwrap().len(), 2);
+
+    ws.write("a.css", ".a { color: red; }");
+    let out = watched(&mut state, &ws.uri("a.css"), FileChangeType::CREATED);
+    assert_eq!(messages(&published(&out, &page).unwrap()), ["Unknown CSS class 'other'"]);
+}
+
+#[test]
+fn keyframes_follow_stylesheet_changes() {
+    let ws = TempWorkspace::new();
+    ws.write("main.css", "@import \"anim.css\";\n@keyframes fade { }").write("anim.css", "@keyframes spin { }");
+    let mut state = ws.server();
+    let page = ws.uri("page.html");
+    open(&mut state, &page, r#"<div style="animation-name: ">"#);
+
+    ws.write("main.css", "@import \"anim.css\";\n@keyframes pulse { }");
+    watched(&mut state, &ws.uri("main.css"), FileChangeType::CHANGED);
+    let mut names = labels(&request(&state, "textDocument/completion", at(&page, 0, 28)));
+    names.sort();
+    assert_eq!(names, ["pulse", "spin"]);
+    // The keyframes-only import must not be parsed a second time.
+    assert_eq!(state.css.keyframes["spin"].len(), 1);
+
+    fs::remove_file(ws.root.join("anim.css")).unwrap();
+    watched(&mut state, &ws.uri("anim.css"), FileChangeType::DELETED);
+    assert_eq!(labels(&request(&state, "textDocument/completion", at(&page, 0, 28))), ["pulse"]);
+}
+
+#[test]
+fn inline_keyframes_have_page_line_numbers() {
+    let ws = TempWorkspace::new();
+    let mut state = ws.server();
+    let page = ws.uri("page.html");
+    open(&mut state, &page, "<p></p>\n<style>\n@keyframes fade { }\n</style>");
+    let info = &state.doc_maps(&page).keyframes["fade"][0];
+    assert_eq!(info.definition_line, 2);
+}

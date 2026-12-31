@@ -34,31 +34,30 @@ pub type VarMap = HashMap<String, Vec<VarInfo>>;
 pub type ClassMap = HashMap<String, Vec<ClassInfo>>;
 pub type DocumentMap = HashMap<Url, String>;
 
-/// Everything parsed from stylesheets: selectors and custom properties.
+/// Everything parsed from stylesheets: selectors, custom properties and
+/// `@keyframes` names.
 #[derive(Debug, Clone, Default)]
 pub struct CssIndex {
     pub classes: ClassMap,
     pub vars: VarMap,
+    pub keyframes: KeyframesMap,
 }
 
 impl CssIndex {
     /// Drops every definition parsed from `source_path`.
     pub fn remove_source(&mut self, source_path: &str) {
-        for infos in self.classes.values_mut() {
-            infos.retain(|i| i.source_path != source_path);
-        }
-        self.classes.retain(|_, infos| !infos.is_empty());
-        for infos in self.vars.values_mut() {
-            infos.retain(|i| i.source_path != source_path);
-        }
-        self.vars.retain(|_, infos| !infos.is_empty());
+        remove_entries(&mut self.classes, |i| i.source_path == source_path);
+        remove_entries(&mut self.vars, |i| i.source_path == source_path);
+        remove_entries(&mut self.keyframes, |i| i.source_path == source_path);
     }
 
-    /// Paths of every file that contributed a selector or custom property.
+    /// Paths of every file that contributed a selector, custom property or
+    /// `@keyframes`.
     pub fn source_paths(&self) -> HashSet<&str> {
         let classes = self.classes.values().flatten().map(|i| i.source_path.as_str());
         let vars = self.vars.values().flatten().map(|i| i.source_path.as_str());
-        classes.chain(vars).collect()
+        let keyframes = self.keyframes.values().flatten().map(|i| i.source_path.as_str());
+        classes.chain(vars).chain(keyframes).collect()
     }
 
     /// A copy holding only definitions whose source file passes `keep`, which
@@ -76,8 +75,16 @@ impl CssIndex {
         CssIndex {
             classes: filter_entries(&self.classes, |i| keeps(&i.source_path)),
             vars: filter_entries(&self.vars, |i| keeps(&i.source_path)),
+            keyframes: filter_entries(&self.keyframes, |i| keeps(&i.source_path)),
         }
     }
+}
+
+fn remove_entries<T>(map: &mut HashMap<String, Vec<T>>, mut remove: impl FnMut(&T) -> bool) {
+    for infos in map.values_mut() {
+        infos.retain(|i| !remove(i));
+    }
+    map.retain(|_, infos| !infos.is_empty());
 }
 
 fn filter_entries<T: Clone>(map: &HashMap<String, Vec<T>>, mut keep: impl FnMut(&T) -> bool) -> HashMap<String, Vec<T>> {
@@ -89,13 +96,16 @@ fn filter_entries<T: Clone>(map: &HashMap<String, Vec<T>>, mut keep: impl FnMut(
         .collect()
 }
 
+/// One `@keyframes name` declaration.
 #[derive(Debug, Clone)]
 pub struct KeyframeInfo {
     pub source_file: String,
     pub source_path: String,
     pub definition_line: u32,
 }
-pub type KeyframesMap = HashMap<String, KeyframeInfo>;
+/// `@keyframes` names → every declaration of them, in parse order. The last
+/// declaration wins in CSS, so lookups use the last entry.
+pub type KeyframesMap = HashMap<String, Vec<KeyframeInfo>>;
 
 /// Formats a class_map key for display: `btn` → `.btn`; `#hero` is unchanged.
 pub fn display_key(key: &str) -> String {
