@@ -357,6 +357,33 @@ fn completion_in_style_attribute_offers_values_and_variables() {
 }
 
 #[test]
+fn nested_classes_are_defined_and_hovered() {
+    let ws = TempWorkspace::new();
+    ws.write("a.css", ".card {\n  .title { font-weight: bold; }\n}");
+    let mut state = ws.server();
+    let page = ws.uri("page.html");
+    let out = open(&mut state, &page, r#"<h2 class="title">"#);
+    assert_eq!(published(&out, &page), Some(vec![]));
+
+    let result = request(&state, "textDocument/hover", at(&page, 0, 13));
+    let value = result["contents"]["value"].as_str().unwrap();
+    assert!(value.contains("**title** — a.css:2"), "{value}");
+    assert!(value.contains(".card .title {"), "{value}");
+}
+
+#[test]
+fn commented_out_keyframes_are_not_completed() {
+    let ws = TempWorkspace::new();
+    ws.write("a.css", "/* @keyframes ghost { } */\n@keyframes fade { }");
+    let mut state = ws.server();
+    let page = ws.uri("page.html");
+    open(&mut state, &page, r#"<div style="animation-name: ">"#);
+
+    let names = labels(&request(&state, "textDocument/completion", at(&page, 0, 28)));
+    assert_eq!(names, ["fade"]);
+}
+
+#[test]
 fn hover_shows_definition_details() {
     let ws = TempWorkspace::new();
     ws.write("a.css", "\n.btn { color: #fff; }");

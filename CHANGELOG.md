@@ -10,6 +10,12 @@ Format: [Semantic Versioning](https://semver.org) — `MAJOR.MINOR.PATCH`
 
 ## [Unreleased]
 
+### Added
+- **CSS nesting** — rules nested inside style rules (`.card { .title { } }`,
+  `&.active`, `> .icon`, and nested `@media`) are indexed, so their classes get
+  completions, hover, go-to-definition, and diagnostics; hover shows the
+  resolved selector, such as `.card .title`
+
 ### Fixed
 - **Duplicate-selector false positives** — the warning compared class names, so
   `.btn:hover`, `.card .btn`, or `.btn, .btn:focus` were flagged as redefining
@@ -54,6 +60,8 @@ Format: [Semantic Versioning](https://semver.org) — `MAJOR.MINOR.PATCH`
   `:is()`/`:not()`/`:has()` add their most specific argument, and
   `:nth-child(… of S)` counts `S`. For a selector list, the selector that names
   the hovered class is scored instead of the first one
+- **Commented-out `@keyframes` and `@import`** — they were indexed and followed
+  as if live; comments are now ignored for both
 
 ## [0.11.0] — 2026-10-23
 
