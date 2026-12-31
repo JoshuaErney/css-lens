@@ -8,6 +8,7 @@ use lsp_types::{Diagnostic, DiagnosticSeverity, Position, PublishDiagnosticsPara
 use serde_json::json;
 
 use crate::css::{parse_css_content, Source};
+use crate::cursor::utf16_col;
 use crate::html::{attr_value_extent, extract_style_blocks, html_selector_refs};
 use crate::model::{display_key, line_start, ClassMap, CssIndex};
 use crate::regexes::class_attr_re;
@@ -141,8 +142,8 @@ fn check_dup_tokens(
                 if !tok.is_empty() && !seen.insert(tok.to_string()) {
                     diags.push(Diagnostic {
                         range: Range {
-                            start: Position { line: line_num, character: (from + tok_start) as u32 },
-                            end: Position { line: line_num, character: (from + i) as u32 },
+                            start: Position { line: line_num, character: utf16_col(line, from + tok_start) },
+                            end: Position { line: line_num, character: utf16_col(line, from + i) },
                         },
                         severity: Some(DiagnosticSeverity::WARNING),
                         source: Some("css-lens".to_string()),

@@ -48,7 +48,7 @@ Hovering a class name in `class="..."`, an ID in `id="..."`, or a variable name 
 
 ### Refactoring
 
-- **Rename** — rename a class or ID from either an HTML attribute or a CSS selector definition; the LSP updates the CSS selector and every HTML attribute reference across the workspace atomically
+- **Rename** — rename a class or ID from an HTML attribute or from anywhere in a CSS selector; one workspace edit updates every selector that uses the name (selector lists, compound and nested selectors, rules inside `@media`), every HTML `class`/`id` attribute, selectors in inline `<style>` blocks, and JavaScript references via `classList`, `getElementsByClassName`, `getElementById`, and `querySelector`/`querySelectorAll` — including unsaved editor buffers
 - **Create class/ID** — when an undefined class or ID is flagged in HTML, a Quick Fix code action appends the new rule to the nearest linked CSS file
 - **Remove unused rule** — an unused-selector hint offers a Quick Fix to delete the entire rule block from the CSS file; a guard ensures the action is only offered when every co-selector in the block is also unused
 

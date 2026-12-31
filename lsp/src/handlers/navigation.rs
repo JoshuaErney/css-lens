@@ -80,13 +80,12 @@ pub fn references(id: RequestId, params: ReferenceParams, state: &ServerState) -
         None => return Response::new_ok(id, json!([])),
     };
 
-    let (lookup_key, root) = match (attr_key_at(text, pos), state.root.as_deref()) {
-        (Some(k), Some(r)) => (k, r),
-        _ => return Response::new_ok(id, json!([])),
+    let Some(lookup_key) = attr_key_at(text, pos) else {
+        return Response::new_ok(id, json!([]));
     };
 
     // A fresh walk rather than the usage index: references and rename need exact
     // token positions in every file, and they run on demand, not per keystroke.
-    let locations = workspace_html_refs(&lookup_key, root, &state.documents);
+    let locations = workspace_html_refs(&lookup_key, state.root.as_deref(), &state.documents);
     Response::new_ok(id, serde_json::to_value(locations).unwrap_or(json!([])))
 }

@@ -420,7 +420,7 @@ fn rename_from_html_updates_css_and_every_html_file() {
     params["newName"] = json!("button");
     let edit: WorkspaceEdit = serde_json::from_value(request(&state, "textDocument/rename", params)).unwrap();
 
-    assert_eq!(edits_for(&edit, &ws.uri("a.css")), [(0, 0, 4, ".button".to_string())]);
+    assert_eq!(edits_for(&edit, &ws.uri("a.css")), [(0, 1, 4, "button".to_string())]);
     assert_eq!(edits_for(&edit, &page), [(0, 12, 15, "button".to_string())]);
     assert_eq!(edits_for(&edit, &ws.uri("other.html")), [(0, 10, 13, "button".to_string())]);
 }
@@ -437,8 +437,102 @@ fn rename_from_css_selector_definition() {
     params["newName"] = json!("panel");
     let edit: WorkspaceEdit = serde_json::from_value(request(&state, "textDocument/rename", params)).unwrap();
 
-    assert_eq!(edits_for(&edit, &css), [(0, 0, 5, ".panel".to_string())]);
+    assert_eq!(edits_for(&edit, &css), [(0, 1, 5, "panel".to_string())]);
     assert_eq!(edits_for(&edit, &ws.uri("page.html")), [(0, 12, 16, "panel".to_string())]);
+}
+
+fn rename_at(state: &ServerState, uri: &Url, line: u32, character: u32, new_name: &str) -> WorkspaceEdit {
+    let mut params = at(uri, line, character);
+    params["newName"] = json!(new_name);
+    serde_json::from_value(request(state, "textDocument/rename", params)).unwrap()
+}
+
+fn renamed(edit: &WorkspaceEdit, uri: &Url) -> Vec<(u32, u32, u32)> {
+    edits_for(edit, uri).into_iter().map(|(line, start, end, _)| (line, start, end)).collect()
+}
+
+#[test]
+fn rename_updates_every_selector_that_uses_the_name() {
+    let ws = TempWorkspace::new();
+    ws.write(
+        "a.css",
+        ".btn-x .btn { color: red; }\n.a,\n.btn { color: blue; }\n.btn, .btn:hover { x: 1; }\n\
+         .card { .btn { y: 2; } }\na[href$=\".btn\"] { }",
+    );
+    let mut state = ws.server();
+    let page = ws.uri("page.html");
+    open(&mut state, &page, r#"<div class="btn">"#);
+
+    let edit = rename_at(&state, &page, 0, 13, "button");
+    assert_eq!(
+        renamed(&edit, &ws.uri("a.css")),
+        [(0, 8, 11), (2, 1, 4), (3, 1, 4), (3, 7, 10), (4, 9, 12)]
+    );
+}
+
+#[test]
+fn rename_updates_inline_styles_js_and_unsaved_buffers() {
+    let ws = TempWorkspace::new();
+    ws.write("a.css", ".btn { color: red; }")
+        .write("app.js", "el.classList.add('btn');\ndocument.querySelector('.card .btn');")
+        .write("inline.html", "<style>\n  .btn { color: red; }\n</style>\n<p class=\"btn\">");
+    let mut state = ws.server();
+    // An unsaved new file: open in the editor but not on disk.
+    let page = ws.uri("page.html");
+    open(&mut state, &page, r#"<div class="btn">"#);
+
+    let edit = rename_at(&state, &page, 0, 13, "button");
+    assert_eq!(renamed(&edit, &page), [(0, 12, 15)]);
+    assert_eq!(renamed(&edit, &ws.uri("inline.html")), [(1, 3, 6), (3, 10, 13)]);
+    assert_eq!(renamed(&edit, &ws.uri("app.js")), [(0, 18, 21), (1, 31, 34)]);
+}
+
+#[test]
+fn rename_ids_updates_get_element_by_id() {
+    let ws = TempWorkspace::new();
+    ws.write("a.css", "#hero { color: red; }\n.hero { }")
+        .write("app.js", "document.getElementById('hero');");
+    let mut state = ws.server();
+    let page = ws.uri("page.html");
+    open(&mut state, &page, r#"<div id="hero" class="hero">"#);
+
+    let edit = rename_at(&state, &page, 0, 11, "banner");
+    assert_eq!(renamed(&edit, &ws.uri("a.css")), [(0, 1, 5)]);
+    assert_eq!(renamed(&edit, &page), [(0, 9, 13)]);
+    assert_eq!(renamed(&edit, &ws.uri("app.js")), [(0, 25, 29)]);
+}
+
+#[test]
+fn rename_ranges_use_utf16_columns() {
+    let ws = TempWorkspace::new();
+    ws.write("a.css", ".btn { }").write("uni.html", "<p title=\"café\" class=\"btn\">");
+    let mut state = ws.server();
+    let page = ws.uri("page.html");
+    open(&mut state, &page, r#"<div class="btn">"#);
+
+    let edit = rename_at(&state, &page, 0, 13, "button");
+    // 'é' is two UTF-8 bytes but one UTF-16 unit.
+    assert_eq!(renamed(&edit, &ws.uri("uni.html")), [(0, 23, 26)]);
+}
+
+#[test]
+fn rename_from_any_line_of_a_css_selector_list() {
+    let ws = TempWorkspace::new();
+    let css_text = ".a,\n.btn,\n.c { color: red; }";
+    ws.write("a.css", css_text).write("page.html", r#"<div class="btn">"#);
+    let mut state = ws.server();
+    let css = ws.uri("a.css");
+    open(&mut state, &css, css_text);
+
+    let edit = rename_at(&state, &css, 1, 2, "button");
+    assert_eq!(renamed(&edit, &css), [(1, 1, 4)]);
+    assert_eq!(renamed(&edit, &ws.uri("page.html")), [(0, 12, 15)]);
+
+    // A name in a declaration is not a selector, so nothing is renamed.
+    open(&mut state, &css, ".a { background: url(btn.png); }");
+    let mut params = at(&css, 0, 22);
+    params["newName"] = json!("button");
+    assert_eq!(request(&state, "textDocument/rename", params), Value::Null);
 }
 
 #[test]

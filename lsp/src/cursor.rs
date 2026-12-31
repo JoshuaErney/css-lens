@@ -54,6 +54,32 @@ fn utf16_offset_to_byte(line: &str, utf16_col: usize) -> usize {
     line.len()
 }
 
+/// The UTF-16 column (as LSP clients count) of byte offset `byte` in `line`.
+pub fn utf16_col(line: &str, byte: usize) -> u32 {
+    line[..byte.min(line.len())].encode_utf16().count() as u32
+}
+
+/// The LSP position of byte offset `offset` in `text`.
+pub fn byte_offset_to_position(text: &str, offset: usize) -> Position {
+    let offset = offset.min(text.len());
+    let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    Position {
+        line: text[..line_start].matches('\n').count() as u32,
+        character: utf16_col(&text[line_start..], offset - line_start),
+    }
+}
+
+/// The byte offset in `text` of LSP position `pos`, or `None` past the end.
+pub fn position_to_byte_offset(text: &str, pos: Position) -> Option<usize> {
+    let mut line_start = 0usize;
+    for _ in 0..pos.line {
+        line_start += text[line_start..].find('\n')? + 1;
+    }
+    let line = text[line_start..].split('\n').next().unwrap_or("");
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    Some(line_start + utf16_offset_to_byte(line, pos.character as usize))
+}
+
 /// Returns `(text_before_cursor, current_line, col)` in a single pass over
 /// `text.lines()`. Shared by all position-dependent helpers to avoid building
 /// the "before" string redundantly in each one.
