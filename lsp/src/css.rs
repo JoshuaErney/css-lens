@@ -219,7 +219,12 @@ fn process_selector(
 ) {
     // Use the full raw selector for display (shows :hover, ::before, :is() context, etc.)
     let selector_display = selector_raw.trim().to_string();
+    // A name listed twice in one rule (`.btn, .btn:hover`) is still one definition.
+    let mut added: HashSet<String> = HashSet::new();
     let mut add = |name: String| {
+        if !added.insert(name.clone()) {
+            return;
+        }
         class_map.entry(name).or_default().push(ClassInfo {
             properties: properties.to_string(),
             selector: selector_display.clone(),

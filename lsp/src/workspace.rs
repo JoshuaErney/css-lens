@@ -180,6 +180,11 @@ impl WorkspaceIndex {
         }
     }
 
+    /// Whether any workspace HTML file has been indexed.
+    pub fn has_html(&self) -> bool {
+        !self.html_counts.is_empty()
+    }
+
     /// Number of times `key` appears in workspace HTML class/id attributes.
     pub fn usage_count(&self, key: &str) -> usize {
         self.usage_counts.get(key).copied().unwrap_or(0)

@@ -95,6 +95,10 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         params: serde_json::to_value(register_params).unwrap_or(json!({})),
     }))?;
 
+    for n in state.initial_notifications() {
+        connection.sender.send(Message::Notification(n))?;
+    }
+
     while let Ok(msg) = connection.receiver.recv() {
         match msg {
             Message::Request(req) => {

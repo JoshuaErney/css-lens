@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use lsp_server::{ErrorCode, Notification, Request, RequestId, Response};
@@ -18,7 +18,7 @@ use serde_json::Value;
 use crate::css::{is_css_path, reload_css_file, reload_keyframes_file, scan_directory, scan_keyframes};
 use crate::diagnostics::{all_html_diagnostics, diagnostics_for_css_duplicates, diagnostics_for_unused, publish_diagnostics};
 use crate::handlers::{code_action, completion, hover, navigation, rename, symbols};
-use crate::html::{build_document_index, build_scoped_index, is_html_uri, reachable_css_paths};
+use crate::html::{build_document_index, build_scoped_index, html_selector_refs, is_html_uri, reachable_css_paths};
 use crate::model::{CssIndex, DocumentMap, KeyframesMap};
 use crate::workspace::{has_extension, is_workspace_file, WorkspaceIndex, HTML_EXTENSIONS, JS_EXTENSIONS};
 
@@ -32,6 +32,9 @@ pub struct ServerState {
     pub keyframes_map: KeyframesMap,
     pub documents: DocumentMap,
     pub index: WorkspaceIndex,
+    /// The CSS diagnostics last published for each file, so HTML edits only
+    /// re-publish the files whose duplicate warnings or unused hints changed.
+    published_css: HashMap<String, Vec<Diagnostic>>,
 }
 
 /// Selectors and custom properties visible from the requesting document. For
@@ -60,7 +63,13 @@ impl ServerState {
             keyframes_map = scan_keyframes(root);
             index = WorkspaceIndex::build(root);
         }
-        ServerState { root, css, keyframes_map, documents: DocumentMap::new(), index }
+        ServerState { root, css, keyframes_map, documents: DocumentMap::new(), index, published_css: HashMap::new() }
+    }
+
+    /// Notifications to send once the client is initialized: the duplicate
+    /// warnings and unused hints for every indexed stylesheet.
+    pub fn initial_notifications(&mut self) -> Vec<Notification> {
+        self.css_diagnostics(true, &[])
     }
 
     pub fn handle_request(&self, req: Request) -> Response {
@@ -122,6 +131,9 @@ impl ServerState {
                     if let Some(path) = self.indexed_html_path(&uri) {
                         self.index.reload_html(&path);
                     }
+                    if is_html_uri(&uri) {
+                        out.extend(self.css_diagnostics(false, &[]));
+                    }
                     out.push(publish_diagnostics(uri, vec![]));
                 }
             }
@@ -159,13 +171,18 @@ impl ServerState {
     }
 
     fn document_changed(&mut self, uri: Url, text: String, out: &mut Vec<Notification>) {
-        if is_html_uri(&uri) {
+        let is_html = is_html_uri(&uri);
+        if is_html {
             out.push(self.html_diagnostics(&uri, &text));
             if let Some(path) = self.indexed_html_path(&uri) {
                 self.index.set_html(path, &text);
             }
         }
         self.documents.insert(uri, text);
+        // Selector usage changed, so unused hints in the stylesheets may have too.
+        if is_html {
+            out.extend(self.css_diagnostics(false, &[]));
+        }
     }
 
     fn html_diagnostics(&self, uri: &Url, text: &str) -> Notification {
@@ -180,6 +197,7 @@ impl ServerState {
     fn files_changed(&mut self, params: DidChangeWatchedFilesParams, out: &mut Vec<Notification>) {
         let mut css_changes: Vec<(PathBuf, FileChangeType)> = Vec::new();
         let mut js_changed = false;
+        let mut html_changed = false;
 
         for change in params.changes {
             let Ok(path) = change.uri.to_file_path() else { continue };
@@ -194,6 +212,7 @@ impl ServerState {
                 // An open buffer is authoritative over the file on disk.
                 if !self.documents.contains_key(&change.uri) {
                     self.index.reload_html(&path);
+                    html_changed = true;
                 }
             } else if has_extension(&path, JS_EXTENSIONS) {
                 self.index.reload_js(&path);
@@ -217,7 +236,9 @@ impl ServerState {
 
         if !css_changes.is_empty() || js_changed {
             let changed: Vec<PathBuf> = css_changes.into_iter().map(|(path, _)| path).collect();
-            out.extend(self.css_diagnostics(&changed));
+            out.extend(self.css_diagnostics(true, &changed));
+        } else if html_changed {
+            out.extend(self.css_diagnostics(false, &[]));
         }
     }
 
@@ -225,7 +246,10 @@ impl ServerState {
     /// indexed CSS file, plus each path in `also` (so a deleted file is cleared).
     /// A publish replaces a file's whole diagnostic set, so both kinds must be
     /// sent together or one would overwrite the other.
-    fn css_diagnostics(&self, also: &[PathBuf]) -> Vec<Notification> {
+    ///
+    /// With `force` every file is published; otherwise only files whose
+    /// diagnostics differ from the last publish, so typing in HTML stays quiet.
+    fn css_diagnostics(&mut self, force: bool, also: &[PathBuf]) -> Vec<Notification> {
         let mut by_file: HashMap<String, Vec<Diagnostic>> = HashMap::new();
         for info in self.css.classes.values().flatten() {
             by_file.entry(info.source_path.clone()).or_default();
@@ -233,19 +257,58 @@ impl ServerState {
         for path in also {
             by_file.entry(path.to_string_lossy().into_owned()).or_default();
         }
+        // Files that had diagnostics before must be cleared if they have none now.
+        for path in self.published_css.keys() {
+            by_file.entry(path.clone()).or_default();
+        }
         for (source_path, diags) in diagnostics_for_css_duplicates(&self.css.classes) {
             by_file.entry(source_path).or_default().extend(diags);
         }
-        for (source_path, hints) in diagnostics_for_unused(&self.css.classes, &self.documents, self.index.js_refs()) {
+        for (source_path, hints) in self.unused_hints() {
             by_file.entry(source_path).or_default().extend(hints);
         }
 
-        by_file
-            .into_iter()
-            .filter_map(|(source_path, diags)| {
-                let uri = Url::from_file_path(Path::new(&source_path)).ok()?;
-                Some(publish_diagnostics(uri, diags))
-            })
-            .collect()
+        let mut out = Vec::new();
+        for (source_path, mut diags) in by_file {
+            // A stable order makes the comparison with the last publish meaningful.
+            diags.sort_by(|a, b| (a.range.start.line, &a.message).cmp(&(b.range.start.line, &b.message)));
+            let unchanged = self.published_css.get(&source_path).map_or(diags.is_empty(), |last| *last == diags);
+            if unchanged && !force {
+                continue;
+            }
+            let Ok(uri) = Url::from_file_path(Path::new(&source_path)) else { continue };
+            out.push(publish_diagnostics(uri, diags.clone()));
+            if diags.is_empty() {
+                self.published_css.remove(&source_path);
+            } else {
+                self.published_css.insert(source_path, diags);
+            }
+        }
+        out
+    }
+
+    /// Unused-selector hints, judged against every workspace HTML file (via the
+    /// usage index), open HTML buffers outside the workspace, and JS references.
+    /// No hints are produced when there is no HTML at all to judge against.
+    fn unused_hints(&self) -> HashMap<String, Vec<Diagnostic>> {
+        let mut has_html = self.index.has_html();
+        let mut unindexed: HashSet<String> = HashSet::new();
+        for (uri, text) in &self.documents {
+            if !is_html_uri(uri) {
+                continue;
+            }
+            has_html = true;
+            if self.indexed_html_path(uri).is_none() {
+                unindexed.extend(html_selector_refs(text).iter().map(|r| r.key()));
+            }
+        }
+        if !has_html {
+            return HashMap::new();
+        }
+
+        let js_refs: HashSet<&str> = self.index.js_refs().map(String::as_str).collect();
+        diagnostics_for_unused(&self.css.classes, |key| {
+            self.index.usage_count(key) > 0 || unindexed.contains(key) || js_refs.contains(key)
+        })
     }
 }

@@ -182,7 +182,7 @@ fn css_save_publishes_duplicates_and_unused_hints_together() {
     let diags = published(&out, &css).unwrap();
     assert_eq!(
         messages(&diags),
-        ["'.btn' is already defined earlier in this file", "'.unused' is not used in any open HTML file"]
+        ["'.btn' is already defined earlier in this file", "'.unused' is not used in any HTML file"]
     );
 }
 
@@ -232,8 +232,99 @@ fn js_references_suppress_unused_hints_and_track_changes() {
     let out = watched(&mut state, &ws.uri("app.js"), FileChangeType::CHANGED);
     assert_eq!(
         messages(&published(&out, &css).unwrap()),
-        ["'.js-open' is not used in any open HTML file"]
+        ["'.js-open' is not used in any HTML file"]
     );
+}
+
+#[test]
+fn data_attributes_are_not_read_as_class_id_or_style() {
+    let ws = TempWorkspace::new();
+    ws.write("a.css", ".btn { color: red; }");
+    let mut state = ws.server();
+    let page = ws.uri("page.html");
+
+    let html = r#"<div class="btn" data-id="row-42" data-class="x" data-style="y">"#;
+    let out = open(&mut state, &page, html);
+    assert_eq!(published(&out, &page), Some(vec![]));
+    // Hovering inside data-class must not resolve as a class.
+    assert_eq!(request(&state, "textDocument/hover", at(&page, 0, 46)), Value::Null);
+}
+
+#[test]
+fn rules_that_share_a_class_are_not_duplicates() {
+    let ws = TempWorkspace::new();
+    ws.write(
+        "a.css",
+        ".btn { color: red; }\n.btn:hover { color: blue; }\n.card .btn { margin: 0; }\n\
+         .btn, .btn:focus { outline: 0; }\n@media (min-width: 1px) { .btn { color: green; } }",
+    );
+    let mut state = ws.server();
+    let css = ws.uri("a.css");
+    open(&mut state, &ws.uri("page.html"), r#"<div class="btn card">"#);
+
+    let out = watched(&mut state, &css, FileChangeType::CHANGED);
+    assert_eq!(published(&out, &css), Some(vec![]));
+    // `.btn, .btn:focus` is one definition of `btn`, not two.
+    assert_eq!(state.css.classes["btn"].len(), 5);
+}
+
+#[test]
+fn identical_selectors_are_duplicates_regardless_of_whitespace() {
+    let ws = TempWorkspace::new();
+    ws.write("a.css", ".card > .btn { color: red; }\n.card>.btn { }\n.card  >\n  .btn { color: blue; }");
+    let mut state = ws.server();
+    let css = ws.uri("a.css");
+
+    let out = watched(&mut state, &css, FileChangeType::CHANGED);
+    let diags = published(&out, &css).unwrap();
+    // `.card>.btn` has no spaces, so it is a different selector text and is
+    // not compared; the whitespace-only variant on line 2 is flagged.
+    assert_eq!(messages(&diags), ["'.card > .btn' is already defined earlier in this file"]);
+    assert_eq!(diags[0].range.start.line, 2);
+}
+
+#[test]
+fn unused_hints_count_closed_workspace_html_files() {
+    let ws = TempWorkspace::new();
+    ws.write("a.css", ".btn { color: red; }\n.card { color: blue; }\n.gone { color: green; }")
+        .write("other.html", r#"<div class="card">"#);
+    let mut state = ws.server();
+    let css = ws.uri("a.css");
+
+    // Startup publishes hints: only `.gone` is unused, even though no file is open.
+    let initial = state.initial_notifications();
+    assert_eq!(messages(&published(&initial, &css).unwrap()), ["'.btn' is not used in any HTML file", "'.gone' is not used in any HTML file"]);
+
+    let out = open(&mut state, &ws.uri("page.html"), r#"<div class="btn">"#);
+    assert_eq!(messages(&published(&out, &css).unwrap()), ["'.gone' is not used in any HTML file"]);
+}
+
+#[test]
+fn unused_hints_follow_html_edits() {
+    let ws = TempWorkspace::new();
+    ws.write("a.css", ".btn { color: red; }\n.card { color: blue; }");
+    let mut state = ws.server();
+    let css = ws.uri("a.css");
+    let page = ws.uri("page.html");
+
+    let out = open(&mut state, &page, r#"<div class="btn">"#);
+    assert_eq!(messages(&published(&out, &css).unwrap()), ["'.card' is not used in any HTML file"]);
+
+    // Using `.card` clears its hint without any CSS or JS change.
+    let out = change(&mut state, &page, r#"<div class="btn card">"#);
+    assert_eq!(published(&out, &css), Some(vec![]));
+
+    // An edit that changes no usage does not re-publish the stylesheet.
+    let out = change(&mut state, &page, r#"<div class="card btn">"#);
+    assert_eq!(published(&out, &css), None);
+}
+
+#[test]
+fn unused_hints_need_some_html_to_judge_against() {
+    let ws = TempWorkspace::new();
+    ws.write("a.css", ".btn { color: red; }");
+    let mut state = ws.server();
+    assert_eq!(published(&state.initial_notifications(), &ws.uri("a.css")), Some(vec![]));
 }
 
 // ── Completion, hover, definition ────────────────────────────────────────────

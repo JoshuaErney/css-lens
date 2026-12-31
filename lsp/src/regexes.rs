@@ -21,19 +21,24 @@ pub fn id_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"#[a-zA-Z][a-zA-Z0-9_-]*").unwrap())
 }
 
+// The attribute regexes require whitespace (or the start of the text) before
+// the name: `\b` alone would also match the tail of `data-id`, `data-class`,
+// or `data-style`, since `-` is a word boundary. Group 1 is the opening quote;
+// the match ends where the value begins.
+
 pub fn class_attr_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"(?i)class\s*=\s*(["'])"#).unwrap())
+    RE.get_or_init(|| Regex::new(r#"(?i)(?:^|\s)class\s*=\s*(["'])"#).unwrap())
 }
 
 pub fn id_attr_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"(?i)\bid\s*=\s*(["'])"#).unwrap())
+    RE.get_or_init(|| Regex::new(r#"(?i)(?:^|\s)id\s*=\s*(["'])"#).unwrap())
 }
 
 pub fn style_attr_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"(?i)\bstyle\s*=\s*(["'])"#).unwrap())
+    RE.get_or_init(|| Regex::new(r#"(?i)(?:^|\s)style\s*=\s*(["'])"#).unwrap())
 }
 
 pub fn import_re() -> &'static Regex {

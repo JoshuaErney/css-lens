@@ -8,6 +8,25 @@ Format: [Semantic Versioning](https://semver.org) — `MAJOR.MINOR.PATCH`
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **Duplicate-selector false positives** — the warning compared class names, so
+  `.btn:hover`, `.card .btn`, or `.btn, .btn:focus` were flagged as redefining
+  `.btn`; it now compares the whole selector (ignoring whitespace) within the
+  same `@media`/`@supports`/`@layer` context
+- **`data-id`, `data-class`, and `data-style` misread** — their values were
+  treated as IDs, classes, and inline styles, producing "Unknown CSS id" errors
+  and stray completions and hovers
+- **Unused-selector hints judged only open files** — hints (and the "Remove
+  unused rule" quick fix) now use the workspace usage index, so a selector used
+  in a closed HTML file is no longer reported unused or offered for deletion,
+  and the hints agree with the "used N times" code lens
+- **Stale unused-selector hints** — hints are now published at startup and
+  refreshed when HTML is opened, edited, closed, or changed on disk, instead of
+  only when a CSS or JS file is saved; only stylesheets whose diagnostics
+  actually changed are re-published
+
 ## [0.11.0] — 2026-10-23
 
 ### Added
