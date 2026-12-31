@@ -6,9 +6,10 @@ use crate::cursor::{
     build_insert_text, completion_context, cursor_context, id_completion_context, in_class_attribute,
     in_id_attribute, in_style_attribute, style_context, StyleContext,
 };
-use crate::server::{DocMaps, ServerState};
+use crate::model::CssIndex;
+use crate::server::ServerState;
 
-pub fn completion(id: RequestId, params: CompletionParams, state: &ServerState, maps: &DocMaps) -> Response {
+pub fn completion(id: RequestId, params: CompletionParams, state: &ServerState, maps: &CssIndex) -> Response {
     let uri = &params.text_document_position.text_document.uri;
     let pos = params.text_document_position.position;
 
@@ -113,13 +114,14 @@ pub fn completion(id: RequestId, params: CompletionParams, state: &ServerState, 
                 // animation-name → offer @keyframes names
                 if property == "animation-name" {
                     let items = state
-                        .keyframes_map
+                        .css
+                        .keyframes
                         .iter()
                         .filter(|(name, _)| prefix.is_empty() || name.to_lowercase().starts_with(&prefix_lower))
-                        .map(|(name, info)| CompletionItem {
+                        .map(|(name, defs)| CompletionItem {
                             label: name.clone(),
                             kind: Some(CompletionItemKind::VALUE),
-                            detail: Some(info.source_file.clone()),
+                            detail: defs.last().map(|d| d.source_file.clone()),
                             insert_text: Some(name.clone()),
                             filter_text: Some(name.to_lowercase()),
                             ..Default::default()

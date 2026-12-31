@@ -3,13 +3,12 @@
 // ---------------------------------------------------------------------------
 
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use lsp_types::Url;
 use regex::Regex;
 
-use crate::css::{extract_imports, is_too_large, parse_css_content, Source};
+use crate::css::{is_too_large, parse_css_content, walk_imports, Source};
 use crate::cursor::utf16_col;
 use crate::model::CssIndex;
 use crate::regexes::{class_attr_re, href_val_re, id_attr_re, link_tag_re, rel_stylesheet_re, style_block_re};
@@ -195,47 +194,28 @@ pub struct LinkedStylesheets {
 /// page's directory and root-relative ones (`/css/site.css`) against the
 /// workspace root.
 pub fn linked_stylesheets(html_path: &Path, html_text: &str, root: Option<&Path>) -> LinkedStylesheets {
+    resolve_links(html_path, &extract_linked_css(html_text), root)
+}
+
+fn resolve_links(html_path: &Path, hrefs: &[String], root: Option<&Path>) -> LinkedStylesheets {
     let mut linked = LinkedStylesheets::default();
     let Some(html_dir) = html_path.parent() else { return linked };
-    let mut visited: HashSet<PathBuf> = HashSet::new();
-    for href in extract_linked_css(html_text) {
-        let local = if is_network_url(&href) {
+    for href in hrefs {
+        let local = if is_network_url(href) {
             None
         } else if let Some(rest) = href.strip_prefix('/') {
             root.map(|root| root.join(rest))
         } else {
-            Some(html_dir.join(&href))
+            Some(html_dir.join(href))
         };
+        // The walk skips large files, as the CSS index does, so the reachable
+        // set never holds a file whose selectors were left out of the index.
         match local.filter(|path| path.is_file() && !is_too_large(path)) {
-            Some(path) => collect_reachable(&path, &mut linked.reachable, &mut visited),
-            None => linked.unresolved.push(href),
+            Some(path) => walk_imports(&path, &mut linked.reachable, &mut |_, _| {}),
+            None => linked.unresolved.push(href.clone()),
         }
     }
     linked
-}
-
-fn collect_reachable(path: &Path, reachable: &mut HashSet<PathBuf>, visited: &mut HashSet<PathBuf>) {
-    // Mirror parse_css_file_inner: skip minified/large files so the reachable
-    // set never includes a file whose classes were excluded from class_map.
-    if is_too_large(path) {
-        return;
-    }
-    let canonical = match path.canonicalize() {
-        Ok(p) => p,
-        Err(_) => return,
-    };
-    if !visited.insert(canonical.clone()) {
-        return;
-    }
-    reachable.insert(canonical);
-    let content = match fs::read_to_string(path) {
-        Ok(c) => c,
-        Err(_) => return,
-    };
-    let parent = path.parent().unwrap_or(Path::new("."));
-    for import_path in extract_imports(&content) {
-        collect_reachable(&parent.join(&import_path), reachable, visited);
-    }
 }
 
 pub fn is_reachable(source_path: &str, reachable: &HashSet<PathBuf>) -> bool {
@@ -279,48 +259,70 @@ pub fn extract_style_blocks(html_text: &str) -> Vec<(u32, String)> {
         .collect()
 }
 
-/// Builds the effective index for a single HTML document by combining:
-///   - CSS reachable via `<link rel="stylesheet">` tags (or the full global index
-///     when no resolvable links are found)
-///   - Selectors and custom properties defined in inline `<style>` blocks
-///
-/// Returns `None` when neither linked CSS nor inline styles are present,
-/// signalling callers to use the unmodified global index.
-pub fn build_document_index(
-    index: &CssIndex,
-    html_path: &Path,
-    html_text: &str,
-    root: Option<&Path>,
-) -> Option<CssIndex> {
-    let reachable = linked_stylesheets(html_path, html_text, root).reachable;
-    let style_blocks = extract_style_blocks(html_text);
+/// The stylesheets an open HTML page sees, resolved once and kept until its
+/// `<link>` tags or the workspace CSS change, so hovers and keystrokes do not
+/// re-read stylesheets from disk.
+pub struct PageScope {
+    /// The `<link>` hrefs `linked` was resolved from.
+    hrefs: Vec<String>,
+    pub linked: LinkedStylesheets,
+    /// The global index narrowed to the linked stylesheets, or `None` when no
+    /// link resolves (the page then sees every stylesheet).
+    pub linked_index: Option<CssIndex>,
+    /// `linked_index` (or the global index) plus the page's inline `<style>`
+    /// blocks, whose `definition_line`s point into the page. `None` when the
+    /// page has no `<style>` block.
+    with_inline: Option<CssIndex>,
+}
 
-    if reachable.is_empty() && style_blocks.is_empty() {
-        return None;
+impl PageScope {
+    /// Resolves the scope of the page at `html_path`. When `previous` was
+    /// resolved from the same links and the global index has not changed
+    /// since, its resolution is reused and only inline styles are re-parsed.
+    pub fn resolve(
+        global: &CssIndex,
+        html_path: &Path,
+        html_text: &str,
+        root: Option<&Path>,
+        previous: Option<PageScope>,
+    ) -> PageScope {
+        let hrefs = extract_linked_css(html_text);
+        let (linked, linked_index) = match previous {
+            Some(previous) if previous.hrefs == hrefs => (previous.linked, previous.linked_index),
+            _ => {
+                let linked = resolve_links(html_path, &hrefs, root);
+                let linked_index = build_scoped_index(global, &linked.reachable);
+                (linked, linked_index)
+            }
+        };
+
+        let style_blocks = extract_style_blocks(html_text);
+        let with_inline = if style_blocks.is_empty() {
+            None
+        } else {
+            let mut index = linked_index.clone().unwrap_or_else(|| global.clone());
+            let source_file = html_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let source_path = html_path.to_string_lossy();
+            let source = Source { file: source_file, path: &source_path };
+            for (base_line, content) in style_blocks {
+                parse_css_content(&content, base_line, source, &mut index);
+            }
+            Some(index)
+        };
+
+        PageScope { hrefs, linked, linked_index, with_inline }
     }
 
-    // Start from linked CSS scope, or clone global when there are no <link> tags.
-    let mut doc_index = build_scoped_index(index, &reachable).unwrap_or_else(|| index.clone());
-
-    // Merge inline style blocks (definition_line is relative to the HTML file).
-    if !style_blocks.is_empty() {
-        let source_file = html_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_string();
-        let source_path = html_path.to_string_lossy().into_owned();
-        let source = Source { file: &source_file, path: &source_path };
-        for (base_line, content) in style_blocks {
-            parse_css_content(&content, base_line, source, &mut doc_index);
-        }
+    /// Everything the page sees, or `None` for the global index.
+    pub fn index(&self) -> Option<&CssIndex> {
+        self.with_inline.as_ref().or(self.linked_index.as_ref())
     }
-
-    Some(doc_index)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     fn names(refs: &[SelectorRef]) -> Vec<&str> {

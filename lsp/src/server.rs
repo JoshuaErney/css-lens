@@ -2,7 +2,6 @@
 // Server state and request / notification routing
 // ---------------------------------------------------------------------------
 
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -15,11 +14,11 @@ use lsp_types::{
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::css::{is_css_path, reload_css_file, reload_keyframes_file, scan_directory, scan_keyframes};
+use crate::css::{is_css_path, reload_css_file, scan_directory};
 use crate::diagnostics::{all_html_diagnostics, diagnostics_for_css_duplicates, diagnostics_for_unused, publish_diagnostics};
 use crate::handlers::{code_action, completion, hover, navigation, rename, symbols};
-use crate::html::{build_document_index, build_scoped_index, html_selector_refs, is_html_uri, linked_stylesheets};
-use crate::model::{CssIndex, DocumentMap, KeyframesMap};
+use crate::html::{html_selector_refs, is_html_uri, PageScope};
+use crate::model::{CssIndex, DocumentMap};
 use crate::workspace::{has_extension, is_workspace_file, WorkspaceIndex, HTML_EXTENSIONS, JS_EXTENSIONS};
 
 #[cfg(test)]
@@ -27,20 +26,17 @@ mod tests;
 
 pub struct ServerState {
     pub root: Option<PathBuf>,
-    /// Selectors and custom properties from every workspace stylesheet.
+    /// Selectors, custom properties and `@keyframes` from every workspace
+    /// stylesheet.
     pub css: CssIndex,
-    pub keyframes_map: KeyframesMap,
     pub documents: DocumentMap,
+    /// The stylesheet scope of each open HTML page.
+    scopes: HashMap<Url, PageScope>,
     pub index: WorkspaceIndex,
     /// The CSS diagnostics last published for each file, so HTML edits only
     /// re-publish the files whose duplicate warnings or unused hints changed.
     published_css: HashMap<String, Vec<Diagnostic>>,
 }
-
-/// Selectors and custom properties visible from the requesting document. For
-/// an HTML file these are scoped to its linked stylesheets plus inline
-/// `<style>` blocks; otherwise they are the global index.
-pub type DocMaps<'a> = Cow<'a, CssIndex>;
 
 fn with_params<P: DeserializeOwned>(
     id: RequestId,
@@ -56,14 +52,19 @@ fn with_params<P: DeserializeOwned>(
 impl ServerState {
     pub fn new(root: Option<PathBuf>) -> Self {
         let mut css = CssIndex::default();
-        let mut keyframes_map = KeyframesMap::new();
         let mut index = WorkspaceIndex::default();
         if let Some(ref root) = root {
             scan_directory(root, &mut css);
-            keyframes_map = scan_keyframes(root);
             index = WorkspaceIndex::build(root);
         }
-        ServerState { root, css, keyframes_map, documents: DocumentMap::new(), index, published_css: HashMap::new() }
+        ServerState {
+            root,
+            css,
+            documents: DocumentMap::new(),
+            scopes: HashMap::new(),
+            index,
+            published_css: HashMap::new(),
+        }
     }
 
     /// Notifications to send once the client is initialized: the duplicate
@@ -77,15 +78,15 @@ impl ServerState {
         match method.as_str() {
             "textDocument/completion" => with_params(id, params, |id, p: CompletionParams| {
                 let maps = self.doc_maps(&p.text_document_position.text_document.uri);
-                completion::completion(id, p, self, &maps)
+                completion::completion(id, p, self, maps)
             }),
             "textDocument/hover" => with_params(id, params, |id, p: HoverParams| {
                 let maps = self.doc_maps(&p.text_document_position_params.text_document.uri);
-                hover::hover(id, p, self, &maps)
+                hover::hover(id, p, self, maps)
             }),
             "textDocument/definition" => with_params(id, params, |id, p: GotoDefinitionParams| {
                 let maps = self.doc_maps(&p.text_document_position_params.text_document.uri);
-                navigation::definition(id, p, self, &maps)
+                navigation::definition(id, p, self, maps)
             }),
             "textDocument/references" => with_params(id, params, |id, p: ReferenceParams| {
                 navigation::references(id, p, self)
@@ -127,6 +128,7 @@ impl ServerState {
                 if let Ok(p) = serde_json::from_value::<DidCloseTextDocumentParams>(params) {
                     let uri = p.text_document.uri;
                     self.documents.remove(&uri);
+                    self.scopes.remove(&uri);
                     // Without a buffer, the file's usage falls back to its contents on disk.
                     if let Some(path) = self.indexed_html_path(&uri) {
                         self.index.reload_html(&path);
@@ -151,16 +153,22 @@ impl ServerState {
         out
     }
 
-    fn doc_maps(&self, uri: &Url) -> DocMaps<'_> {
-        let scoped = if is_html_uri(uri) {
-            uri.to_file_path().ok().and_then(|path| {
-                let text = self.documents.get(uri)?;
-                build_document_index(&self.css, &path, text, self.root.as_deref())
-            })
-        } else {
-            None
-        };
-        scoped.map_or(Cow::Borrowed(&self.css), Cow::Owned)
+    /// Selectors, custom properties and keyframes visible from `uri`: for an
+    /// open HTML page, its linked stylesheets plus inline `<style>` blocks;
+    /// otherwise the global index.
+    fn doc_maps(&self, uri: &Url) -> &CssIndex {
+        self.scopes.get(uri).and_then(PageScope::index).unwrap_or(&self.css)
+    }
+
+    /// Re-resolves the stylesheet scope of the open HTML page at `uri`. With
+    /// `reuse_links`, the previous resolution is kept when the page's links
+    /// are unchanged; pass false when the workspace CSS has changed.
+    fn update_scope(&mut self, uri: &Url, reuse_links: bool) {
+        let previous = self.scopes.remove(uri);
+        let (Some(text), Ok(path)) = (self.documents.get(uri), uri.to_file_path()) else { return };
+        let previous = previous.filter(|_| reuse_links);
+        let scope = PageScope::resolve(&self.css, &path, text, self.root.as_deref(), previous);
+        self.scopes.insert(uri.clone(), scope);
     }
 
     /// The path of an HTML document that belongs in the usage index.
@@ -174,26 +182,27 @@ impl ServerState {
     }
 
     fn document_changed(&mut self, uri: Url, text: String, out: &mut Vec<Notification>) {
-        let is_html = is_html_uri(&uri);
-        if is_html {
-            out.push(self.html_diagnostics(&uri, &text));
-            if let Some(path) = self.indexed_html_path(&uri) {
-                self.index.set_html(path, &text);
-            }
+        if !is_html_uri(&uri) {
+            self.documents.insert(uri, text);
+            return;
         }
-        self.documents.insert(uri, text);
+        if let Some(path) = self.indexed_html_path(&uri) {
+            self.index.set_html(path, &text);
+        }
+        self.documents.insert(uri.clone(), text);
+        self.update_scope(&uri, true);
+        out.extend(self.html_diagnostics(&uri));
         // Selector usage changed, so unused hints in the stylesheets may have too.
-        if is_html {
-            out.extend(self.css_diagnostics(false, &[]));
-        }
+        out.extend(self.css_diagnostics(false, &[]));
     }
 
-    fn html_diagnostics(&self, uri: &Url, text: &str) -> Notification {
-        let linked = uri.to_file_path().ok().map(|path| linked_stylesheets(&path, text, self.root.as_deref()));
-        let scoped = linked.as_ref().and_then(|l| build_scoped_index(&self.css, &l.reachable));
-        let effective = scoped.as_ref().map_or(&self.css.classes, |scoped| &scoped.classes);
-        let unresolved = linked.as_ref().map_or(&[][..], |l| &l.unresolved[..]);
-        publish_diagnostics(uri.clone(), all_html_diagnostics(text, uri, effective, unresolved))
+    /// Diagnostics for the open HTML page at `uri`, judged against its scope.
+    fn html_diagnostics(&self, uri: &Url) -> Option<Notification> {
+        let text = self.documents.get(uri)?;
+        let scope = self.scopes.get(uri);
+        let effective = scope.and_then(|s| s.linked_index.as_ref()).unwrap_or(&self.css);
+        let unresolved = scope.map_or(&[][..], |s| &s.linked.unresolved[..]);
+        Some(publish_diagnostics(uri.clone(), all_html_diagnostics(text, uri, &effective.classes, unresolved)))
     }
 
     fn files_changed(&mut self, params: DidChangeWatchedFilesParams, out: &mut Vec<Notification>) {
@@ -225,14 +234,15 @@ impl ServerState {
         if !css_changes.is_empty() {
             for (path, typ) in &css_changes {
                 reload_css_file(path, *typ, &mut self.css);
-                reload_keyframes_file(path, *typ, &mut self.keyframes_map);
             }
 
-            // Refresh HTML diagnostics since the class map changed.
-            for (uri, text) in &self.documents {
-                if is_html_uri(uri) {
-                    out.push(self.html_diagnostics(uri, text));
-                }
+            // Every open page's scope was filtered from the old index, and its
+            // links may now resolve differently, so each is resolved again and
+            // its diagnostics refreshed.
+            let pages: Vec<Url> = self.documents.keys().filter(|uri| is_html_uri(uri)).cloned().collect();
+            for uri in &pages {
+                self.update_scope(uri, false);
+                out.extend(self.html_diagnostics(uri));
             }
         }
 
