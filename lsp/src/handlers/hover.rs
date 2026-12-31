@@ -42,9 +42,9 @@ pub fn hover(id: RequestId, params: HoverParams, state: &ServerState, maps: &Css
         // CSS variable hover (--foo) takes priority
         if let Some(ref w) = word {
             if w.starts_with("--") {
-                // Fall back to the global var_map when the scoped map doesn't contain
-                // the variable (e.g. --brand defined in an unlinked CSS file).
-                return match maps.vars.get(w.as_str()).or_else(|| state.css.vars.get(w.as_str())) {
+                // Only declarations the page can see: its linked stylesheets and
+                // inline <style> blocks, or every stylesheet when it links none.
+                return match maps.vars.get(w.as_str()) {
                     Some(defs) => markdown(id, var_markdown(w, defs)),
                     None => Response::new_ok(id, json!(null)),
                 };
