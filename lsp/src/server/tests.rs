@@ -964,3 +964,17 @@ fn keyframes_are_scoped_to_linked_stylesheets() {
     assert_eq!(request(&state, "textDocument/hover", at(&page, 2, 30)), Value::Null);
     assert_eq!(request(&state, "textDocument/definition", at(&page, 2, 30)), Value::Null);
 }
+
+#[test]
+fn custom_property_hover_is_scoped_to_linked_stylesheets() {
+    let ws = TempWorkspace::new();
+    ws.write("linked.css", ":root { --linked: 1px; }").write("other.css", ":root { --other: 2px; }");
+    let mut state = ws.server();
+    let page = ws.uri("page.html");
+    open(&mut state, &page, "<link rel=\"stylesheet\" href=\"linked.css\">\n<div style=\"width: var(--linked); height: var(--other)\">");
+
+    let result = request(&state, "textDocument/hover", at(&page, 1, 27));
+    assert!(result["contents"]["value"].as_str().unwrap().contains("--linked"));
+    // `--other` lives in a stylesheet the page does not link.
+    assert_eq!(request(&state, "textDocument/hover", at(&page, 1, 50)), Value::Null);
+}
