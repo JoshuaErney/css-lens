@@ -8,7 +8,7 @@ Format: [Semantic Versioning](https://semver.org) — `MAJOR.MINOR.PATCH`
 
 ---
 
-## [Unreleased]
+## [0.12.0] — 2026-12-31
 
 ### Added
 - **CSS files** — the extension now attaches the language server to CSS
@@ -111,6 +111,8 @@ Format: [Semantic Versioning](https://semver.org) — `MAJOR.MINOR.PATCH`
 - **"Create CSS class" used the saved copy of the stylesheet** — the new rule
   is now appended after the end of the open buffer, and the target stylesheet
   is chosen the same way every time
+
+---
 
 ## [0.11.0] — 2026-10-23
 
