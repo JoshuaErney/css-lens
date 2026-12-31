@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 
 use lsp_types::FileChangeType;
 
-use crate::cursor::is_ident_byte;
 use crate::model::{ClassInfo, ClassMap, CssIndex, KeyframeInfo, KeyframesMap, VarInfo, VarMap};
-use crate::regexes::{class_re, id_re, import_re, keyframes_re};
+use crate::regexes::{import_re, keyframes_re};
+use crate::selector::{occurrences_in_selector, selector_names, skip_comment, skip_string};
 use crate::workspace::workspace_files;
 
 /// Skips CSS files larger than 500 KB to avoid stalling on minified files.
@@ -238,15 +238,10 @@ fn process_selector(
         });
     };
 
-    // Extract classes and IDs from the raw selector so that names inside
-    // :is(), :has(), :where(), :not() are captured and added to the map.
-    // class_re/id_re never false-match pseudo content since :hover, :nth-child(2n+1),
-    // etc. contain no '.' or '#' tokens.
-    for m in class_re().find_iter(selector_raw) {
-        add(m.as_str()[1..].to_string());
-    }
-    for m in id_re().find_iter(selector_raw) {
-        add(m.as_str().to_string());
+    // Names inside :is(), :has(), :where(), :not() count too; attribute
+    // values such as `[href$=".pdf"]` do not.
+    for name in selector_names(selector_raw) {
+        add(name);
     }
 }
 
@@ -402,68 +397,6 @@ pub fn selector_occurrences(css: &str, key: &str) -> Vec<Range<usize>> {
         i += 1;
     }
     out
-}
-
-/// Byte ranges of every occurrence of `key` in one selector (or selector list),
-/// skipping attribute selectors, strings, and comments. A name followed by more
-/// identifier characters (`.btn-primary` when renaming `.btn`) does not match.
-pub fn occurrences_in_selector(selector: &str, key: &str) -> Vec<Range<usize>> {
-    let (marker, name) = match key.strip_prefix('#') {
-        Some(bare) => (b'#', bare),
-        None => (b'.', key),
-    };
-    let bytes = selector.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i = skip_comment(selector, i);
-                continue;
-            }
-            b'"' | b'\'' => i = skip_string(bytes, i),
-            b'[' => {
-                // Attribute selector: values like `[href$=".pdf"]` are not classes.
-                while i < bytes.len() && bytes[i] != b']' {
-                    if matches!(bytes[i], b'"' | b'\'') {
-                        i = skip_string(bytes, i);
-                    }
-                    i += 1;
-                }
-            }
-            b'\\' => i += 1, // escaped character: never a selector marker
-            b if b == marker && selector[i + 1..].starts_with(name) => {
-                let end = i + 1 + name.len();
-                let continues = bytes.get(end).is_some_and(|&b| b >= 0x80 || b == b'\\' || is_ident_byte(b));
-                if !continues {
-                    out.push(i + 1..end);
-                    i = end;
-                    continue;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    out
-}
-
-/// Returns the index just past the `*/` closing the comment that opens at `i`.
-fn skip_comment(text: &str, i: usize) -> usize {
-    text[i + 2..].find("*/").map_or(text.len(), |end| i + 2 + end + 2)
-}
-
-/// Returns the index of the quote closing the string that opens at `i`.
-fn skip_string(bytes: &[u8], mut i: usize) -> usize {
-    let quote = bytes[i];
-    i += 1;
-    while i < bytes.len() && bytes[i] != quote {
-        if bytes[i] == b'\\' {
-            i += 1;
-        }
-        i += 1;
-    }
-    i
 }
 
 // ---------------------------------------------------------------------------

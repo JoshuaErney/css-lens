@@ -5,8 +5,8 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use crate::css::occurrences_in_selector;
-use crate::regexes::{class_re, id_re, js_classlist_re, js_gebc_re, js_get_by_id_re, js_query_re};
+use crate::regexes::{js_classlist_re, js_gebc_re, js_get_by_id_re, js_query_re};
+use crate::selector::{occurrences_in_selector, selector_names};
 
 /// Collects class names (bare) and IDs (`#`-prefixed) that vanilla DOM code
 /// references, so the unused-selector hint can skip them.
@@ -25,13 +25,7 @@ pub fn collect_js_class_refs(content: &str, used: &mut HashSet<String>) {
     }
     // querySelector/querySelectorAll(".foo #bar") — extract .class and #id tokens
     for cap in js_query_re().captures_iter(content) {
-        let selector = &cap[1];
-        for m in class_re().find_iter(selector) {
-            used.insert(m.as_str()[1..].to_string()); // strip leading '.'
-        }
-        for m in id_re().find_iter(selector) {
-            used.insert(m.as_str().to_string()); // keep '#' prefix to match class_map key
-        }
+        used.extend(selector_names(&cap[1]));
     }
 }
 

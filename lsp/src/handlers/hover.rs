@@ -6,10 +6,8 @@ use serde_json::json;
 
 use crate::cursor::{cursor_context, in_attr_before, style_context, word_at_ctx, StyleContext};
 use crate::model::VarInfo;
-use crate::regexes::{
-    attr_selector_re, class_attr_re, class_re, color_re, element_type_re, id_attr_re, id_re, pseudo_re,
-    style_attr_re,
-};
+use crate::regexes::{class_attr_re, color_re, id_attr_re, style_attr_re};
+use crate::selector::{occurrences_in_selector, specificity, split_selector_list, Specificity};
 use crate::server::{DocMaps, ServerState};
 
 pub fn hover(id: RequestId, params: HoverParams, state: &ServerState, maps: &DocMaps) -> Response {
@@ -97,7 +95,7 @@ pub fn hover(id: RequestId, params: HoverParams, state: &ServerState, maps: &Doc
             .as_deref()
             .map(|l| format!("\n_in `@layer {l}`_"))
             .unwrap_or_default();
-        let (a, b, c) = specificity(&info.selector);
+        let (a, b, c) = specificity_for(&info.selector, &lookup_key);
         let colors = color_summary(&info.properties);
         let color_line = if colors.is_empty() {
             String::new()
@@ -127,7 +125,7 @@ pub fn hover(id: RequestId, params: HoverParams, state: &ServerState, maps: &Doc
                 .as_deref()
                 .map(|l| format!(" _(@layer {l})_"))
                 .unwrap_or_default();
-            let (a, b, c) = specificity(&info.selector);
+            let (a, b, c) = specificity_for(&info.selector, &lookup_key);
             parts.push(format!(
                 "**{}.** {}:{}{}{} — Specificity: `({a},{b},{c})`\n```css\n{} {{\n{}\n}}\n```",
                 i + 1,
@@ -183,22 +181,17 @@ fn markdown(id: RequestId, value: String) -> Response {
 // Hover helpers
 // ---------------------------------------------------------------------------
 
-fn specificity(selector: &str) -> (u32, u32, u32) {
-    let part = selector.split(',').next().unwrap_or(selector);
-    let a = id_re().find_iter(part).count() as u32;
-    let b = class_re().find_iter(part).count() as u32;
-    // Count element-type selectors (c component) by stripping pseudo-selectors,
-    // attribute selectors, class selectors, and ID selectors, then counting the
-    // remaining word tokens. The universal selector * contributes 0 to specificity.
-    let s = pseudo_re().replace_all(part, " ");
-    let s = attr_selector_re().replace_all(&s, " ");
-    let s = class_re().replace_all(&s, " ");
-    let s = id_re().replace_all(&s, " ");
-    let c = element_type_re()
-        .find_iter(&s)
-        .filter(|m| m.as_str() != "*")
-        .count() as u32;
-    (a, b, c)
+/// Specificity of the selector in a list that mentions `key` (the hovered
+/// class or ID), or of the first one: `.a, #b .btn` on `btn` → `(1,1,0)`.
+fn specificity_for(selector: &str, key: &str) -> Specificity {
+    let parts = split_selector_list(selector);
+    let part = parts
+        .iter()
+        .find(|p| !occurrences_in_selector(p, key).is_empty())
+        .or(parts.first())
+        .copied()
+        .unwrap_or(selector);
+    specificity(part)
 }
 
 /// Returns a formatted string of unique color values found in `properties`.
@@ -220,14 +213,6 @@ fn color_summary(properties: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn specificity_counts_ids_classes_and_elements() {
-        assert_eq!(specificity("#nav .btn:hover"), (1, 1, 0));
-        assert_eq!(specificity("div.btn"), (0, 1, 1));
-        assert_eq!(specificity("ul li a[href].link"), (0, 1, 3));
-        assert_eq!(specificity("* .btn"), (0, 1, 0));
-    }
 
     #[test]
     fn color_summary_dedupes_in_order() {

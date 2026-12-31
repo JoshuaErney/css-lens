@@ -43,6 +43,17 @@ Format: [Semantic Versioning](https://semver.org) — `MAJOR.MINOR.PATCH`
 - **`querySelector` was not recognized** — the pattern only matched
   `querySelectorAll`, so classes used via `querySelector` got unused-selector
   hints
+- **Attribute selector values indexed as classes** — `a[href$=".pdf"]` defined
+  a class `pdf` (and `[data-x="#y"]` an ID `y`); selector names are now read by
+  a scanner that skips attribute selectors, strings, and comments
+- **Escaped class names** — `.sm\:flex` and `.w-1\/2` are indexed as `sm:flex`
+  and `w-1/2`, matching how they are written in `class=""`, instead of `sm` and
+  `w-1`
+- **Specificity in hover** — pseudo-classes and attribute selectors now count
+  as classes and pseudo-elements as types; `:where()` adds nothing,
+  `:is()`/`:not()`/`:has()` add their most specific argument, and
+  `:nth-child(… of S)` counts `S`. For a selector list, the selector that names
+  the hovered class is scored instead of the first one
 
 ## [0.11.0] — 2026-10-23
 
