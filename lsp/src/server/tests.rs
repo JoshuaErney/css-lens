@@ -171,6 +171,73 @@ fn inline_style_blocks_define_classes() {
 }
 
 #[test]
+fn unreadable_stylesheet_links_soften_unknown_classes() {
+    let ws = TempWorkspace::new();
+    ws.write("a.css", ".mine { color: red; }");
+    let mut state = ws.server();
+    let page = ws.uri("page.html");
+
+    let html = "<link rel=\"stylesheet\" href=\"https://cdn.x/bootstrap.css\">\n\
+                <link rel=\"stylesheet\" href=\"a.css\">\n<div class=\"row mine\">";
+    let diags = published(&open(&mut state, &page, html), &page).unwrap();
+    assert_eq!(messages(&diags), ["Unknown CSS class 'row' (it may come from https://cdn.x/bootstrap.css)"]);
+    assert_eq!(diags[0].severity, Some(DiagnosticSeverity::HINT));
+
+    // The create-rule quick fix is still offered for the softened diagnostic.
+    let result = request(
+        &state,
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": page },
+            "range": diags[0].range,
+            "context": { "diagnostics": diags },
+        }),
+    );
+    let titles: Vec<&str> = result.as_array().unwrap().iter().map(|a| a["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["Create CSS class .row in a.css"]);
+}
+
+#[test]
+fn root_relative_links_resolve_against_the_workspace() {
+    let ws = TempWorkspace::new();
+    fs::create_dir_all(ws.root.join("css")).unwrap();
+    fs::create_dir_all(ws.root.join("pages")).unwrap();
+    ws.write("css/site.css", ".site { color: red; }").write("other.css", ".other { }");
+    let mut state = ws.server();
+    let page = ws.uri("pages/index.html");
+
+    let html = "<link rel=\"stylesheet\" href=\"/css/site.css\">\n<div class=\"site other\">";
+    let diags = published(&open(&mut state, &page, html), &page).unwrap();
+    // `.site` comes from the linked file; `.other` is not linked, so it is an error.
+    assert_eq!(messages(&diags), ["Unknown CSS class 'other'"]);
+    assert_eq!(diags[0].severity, Some(DiagnosticSeverity::ERROR));
+}
+
+#[test]
+fn remove_unused_rule_only_targets_the_requesting_file() {
+    let ws = TempWorkspace::new();
+    ws.write("a.css", ".dead { color: red; }").write("b.css", ".dead { color: blue; }");
+    let mut state = ws.server();
+    let a = ws.uri("a.css");
+    open(&mut state, &ws.uri("page.html"), r#"<div class="x">"#);
+    let hints = published(&watched(&mut state, &a, FileChangeType::CHANGED), &a).unwrap();
+
+    let result = request(
+        &state,
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": a },
+            "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } },
+            "context": { "diagnostics": hints },
+        }),
+    );
+    let actions = result.as_array().unwrap();
+    assert_eq!(actions.len(), 1);
+    let edit: WorkspaceEdit = serde_json::from_value(actions[0]["edit"].clone()).unwrap();
+    assert_eq!(edit.changes.unwrap().keys().collect::<Vec<_>>(), [&a]);
+}
+
+#[test]
 fn css_save_publishes_duplicates_and_unused_hints_together() {
     let ws = TempWorkspace::new();
     ws.write("a.css", ".btn { color: red; }\n.btn { color: blue; }\n.unused { color: green; }");

@@ -156,8 +156,8 @@ fn collect_continuation(
 // Per-document CSS scoping
 // ---------------------------------------------------------------------------
 
-/// Extracts hrefs from `<link rel="stylesheet" href="...">` tags, skipping
-/// network URLs and server-absolute paths that can't be resolved locally.
+/// Extracts hrefs from `<link rel="stylesheet" href="...">` tags, with any
+/// query string or fragment removed.
 pub fn extract_linked_css(html_text: &str) -> Vec<String> {
     let mut links = Vec::new();
     for m in link_tag_re().find_iter(html_text) {
@@ -165,21 +165,9 @@ pub fn extract_linked_css(html_text: &str) -> Vec<String> {
         if !rel_stylesheet_re().is_match(tag) {
             continue;
         }
-        let cap = match href_val_re().captures(tag) {
-            Some(c) => c,
-            None => continue,
-        };
-        let href_raw = cap[1].to_string();
-        if href_raw.starts_with("http://")
-            || href_raw.starts_with("https://")
-            || href_raw.starts_with("//")
-            || href_raw.starts_with('/')
-        {
-            continue;
-        }
-        // Strip query string and fragment before resolving.
-        let href = href_raw.split('?').next().unwrap_or(&href_raw);
-        let href = href.split('#').next().unwrap_or(href);
+        let Some(cap) = href_val_re().captures(tag) else { continue };
+        let href = &cap[1];
+        let href = href.split(['?', '#']).next().unwrap_or(href);
         if !href.is_empty() {
             links.push(href.to_string());
         }
@@ -187,24 +175,43 @@ pub fn extract_linked_css(html_text: &str) -> Vec<String> {
     links
 }
 
-/// Returns canonical paths of all CSS files reachable from `html_path` via
-/// `<link rel="stylesheet">` tags and their `@import` chains.
-/// Returns an empty set when no locally-resolvable links are found.
-pub fn reachable_css_paths(html_path: &Path, html_text: &str) -> HashSet<PathBuf> {
-    let hrefs = extract_linked_css(html_text);
-    if hrefs.is_empty() {
-        return HashSet::new();
-    }
-    let html_dir = match html_path.parent() {
-        Some(d) => d,
-        None => return HashSet::new(),
-    };
-    let mut reachable: HashSet<PathBuf> = HashSet::new();
+fn is_network_url(href: &str) -> bool {
+    href.starts_with("http://") || href.starts_with("https://") || href.starts_with("//")
+}
+
+/// The stylesheets a page links with `<link rel="stylesheet">`.
+#[derive(Debug, Default)]
+pub struct LinkedStylesheets {
+    /// Canonical paths of every local stylesheet the links reach, following
+    /// `@import` chains.
+    pub reachable: HashSet<PathBuf>,
+    /// Linked stylesheets whose selectors css-lens cannot see: network URLs,
+    /// missing files, and files over the size limit. Classes on the page may
+    /// come from these, so unknown-selector diagnostics are softened.
+    pub unresolved: Vec<String>,
+}
+
+/// Resolves a page's stylesheet links. Relative hrefs resolve against the
+/// page's directory and root-relative ones (`/css/site.css`) against the
+/// workspace root.
+pub fn linked_stylesheets(html_path: &Path, html_text: &str, root: Option<&Path>) -> LinkedStylesheets {
+    let mut linked = LinkedStylesheets::default();
+    let Some(html_dir) = html_path.parent() else { return linked };
     let mut visited: HashSet<PathBuf> = HashSet::new();
-    for href in hrefs {
-        collect_reachable(&html_dir.join(&href), &mut reachable, &mut visited);
+    for href in extract_linked_css(html_text) {
+        let local = if is_network_url(&href) {
+            None
+        } else if let Some(rest) = href.strip_prefix('/') {
+            root.map(|root| root.join(rest))
+        } else {
+            Some(html_dir.join(&href))
+        };
+        match local.filter(|path| path.is_file() && !is_too_large(path)) {
+            Some(path) => collect_reachable(&path, &mut linked.reachable, &mut visited),
+            None => linked.unresolved.push(href),
+        }
     }
-    reachable
+    linked
 }
 
 fn collect_reachable(path: &Path, reachable: &mut HashSet<PathBuf>, visited: &mut HashSet<PathBuf>) {
@@ -279,8 +286,13 @@ pub fn extract_style_blocks(html_text: &str) -> Vec<(u32, String)> {
 ///
 /// Returns `None` when neither linked CSS nor inline styles are present,
 /// signalling callers to use the unmodified global index.
-pub fn build_document_index(index: &CssIndex, html_path: &Path, html_text: &str) -> Option<CssIndex> {
-    let reachable = reachable_css_paths(html_path, html_text);
+pub fn build_document_index(
+    index: &CssIndex,
+    html_path: &Path,
+    html_text: &str,
+    root: Option<&Path>,
+) -> Option<CssIndex> {
+    let reachable = linked_stylesheets(html_path, html_text, root).reachable;
     let style_blocks = extract_style_blocks(html_text);
 
     if reachable.is_empty() && style_blocks.is_empty() {
@@ -364,15 +376,29 @@ mod tests {
     }
 
     #[test]
-    fn extract_linked_css_skips_network() {
-        let html = r#"<link rel="stylesheet" href="https://cdn.example.com/style.css">"#;
-        assert!(extract_linked_css(html).is_empty());
-    }
+    fn linked_stylesheets_resolve_local_and_report_the_rest() {
+        let dir = std::env::temp_dir().join(format!("css-lens-links-{}", std::process::id()));
+        fs::create_dir_all(dir.join("pages")).unwrap();
+        fs::create_dir_all(dir.join("css")).unwrap();
+        fs::write(dir.join("css/site.css"), ".a {}").unwrap();
+        fs::write(dir.join("pages/local.css"), ".b {}").unwrap();
+        let html = r#"
+            <link rel="stylesheet" href="https://cdn.example.com/bootstrap.css">
+            <link rel="stylesheet" href="/css/site.css">
+            <link rel="stylesheet" href="local.css?v=2">
+            <link rel="stylesheet" href="missing.css">
+        "#;
+        let page = dir.join("pages/index.html");
 
-    #[test]
-    fn extract_linked_css_skips_absolute_path() {
-        let html = r#"<link rel="stylesheet" href="/assets/style.css">"#;
-        assert!(extract_linked_css(html).is_empty());
+        let linked = linked_stylesheets(&page, html, Some(&dir));
+        assert_eq!(linked.reachable.len(), 2);
+        assert_eq!(linked.unresolved, ["https://cdn.example.com/bootstrap.css", "missing.css"]);
+
+        // Without a workspace root, a root-relative link cannot be resolved.
+        let linked = linked_stylesheets(&page, html, None);
+        assert_eq!(linked.reachable.len(), 1);
+        assert!(linked.unresolved.contains(&"/css/site.css".to_string()));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

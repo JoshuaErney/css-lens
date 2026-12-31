@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use lsp_types::{Diagnostic, DiagnosticSeverity, Position, PublishDiagnosticsParams, Range, Url};
+use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Position, PublishDiagnosticsParams, Range, Url};
 use serde_json::json;
 
 use crate::css::{parse_css_content, Source};
@@ -12,6 +12,32 @@ use crate::cursor::utf16_col;
 use crate::html::{attr_value_extent, extract_style_blocks, html_selector_refs};
 use crate::model::{display_key, line_start, ClassMap, CssIndex};
 use crate::regexes::class_attr_re;
+
+// Stable diagnostic codes. Code actions match on these rather than on
+// message text or severity, which may change.
+pub const UNKNOWN_CLASS: &str = "unknown-class";
+pub const UNKNOWN_ID: &str = "unknown-id";
+pub const DUPLICATE_CLASS: &str = "duplicate-class";
+pub const DUPLICATE_SELECTOR: &str = "duplicate-selector";
+pub const UNUSED_SELECTOR: &str = "unused-selector";
+
+/// A css-lens diagnostic with the given code.
+fn diagnostic(range: Range, severity: DiagnosticSeverity, code: &str, message: String) -> Diagnostic {
+    Diagnostic {
+        range,
+        severity: Some(severity),
+        code: Some(NumberOrString::String(code.to_string())),
+        source: Some("css-lens".to_string()),
+        message,
+        ..Default::default()
+    }
+}
+
+/// True when `diag` is a css-lens diagnostic with the given code.
+pub fn has_code(diag: &Diagnostic, code: &str) -> bool {
+    diag.source.as_deref() == Some("css-lens")
+        && matches!(&diag.code, Some(NumberOrString::String(c)) if c == code)
+}
 
 pub fn publish_diagnostics(uri: Url, diagnostics: Vec<Diagnostic>) -> lsp_server::Notification {
     lsp_server::Notification {
@@ -25,13 +51,17 @@ pub fn publish_diagnostics(uri: Url, diagnostics: Vec<Diagnostic>) -> lsp_server
     }
 }
 
-pub fn all_html_diagnostics(text: &str, html_uri: &Url, class_map: &ClassMap) -> Vec<Diagnostic> {
-    let mut diags = diagnostics_for_html(text, html_uri, class_map);
+/// Diagnostics for an HTML page. `unresolved` lists the page's linked
+/// stylesheets css-lens cannot read (see `LinkedStylesheets`); when there are
+/// any, unknown classes and IDs may be defined there, so they are reported as
+/// hints rather than errors.
+pub fn all_html_diagnostics(text: &str, html_uri: &Url, class_map: &ClassMap, unresolved: &[String]) -> Vec<Diagnostic> {
+    let mut diags = diagnostics_for_html(text, html_uri, class_map, unresolved);
     diags.extend(diagnostics_for_duplicate_classes(text));
     diags
 }
 
-fn diagnostics_for_html(text: &str, html_uri: &Url, class_map: &ClassMap) -> Vec<Diagnostic> {
+fn diagnostics_for_html(text: &str, html_uri: &Url, class_map: &ClassMap, unresolved: &[String]) -> Vec<Diagnostic> {
     // Parse inline <style> blocks for any URI scheme (file://, untitled:, etc.).
     let mut inline = CssIndex::default();
     let (source_file, source_path) = match html_uri.to_file_path() {
@@ -50,6 +80,15 @@ fn diagnostics_for_html(text: &str, html_uri: &Url, class_map: &ClassMap) -> Vec
         parse_css_content(&content, base_line, source, &mut inline);
     }
 
+    let (severity, maybe_from) = match unresolved {
+        [] => (DiagnosticSeverity::ERROR, String::new()),
+        [one] => (DiagnosticSeverity::HINT, format!(" (it may come from {one})")),
+        [first, rest @ ..] => (
+            DiagnosticSeverity::HINT,
+            format!(" (it may come from {first} or {} other stylesheet{})", rest.len(), if rest.len() == 1 { "" } else { "s" }),
+        ),
+    };
+
     html_selector_refs(text)
         .into_iter()
         .filter_map(|r| {
@@ -57,17 +96,12 @@ fn diagnostics_for_html(text: &str, html_uri: &Url, class_map: &ClassMap) -> Vec
             if class_map.contains_key(&lookup) || inline.classes.contains_key(&lookup) {
                 return None;
             }
-            let kind = if r.is_id { "id" } else { "class" };
-            Some(Diagnostic {
-                range: Range {
-                    start: Position { line: r.line, character: r.col_start },
-                    end: Position { line: r.line, character: r.col_end },
-                },
-                severity: Some(DiagnosticSeverity::ERROR),
-                source: Some("css-lens".to_string()),
-                message: format!("Unknown CSS {kind} '{}'", r.name),
-                ..Default::default()
-            })
+            let (kind, code) = if r.is_id { ("id", UNKNOWN_ID) } else { ("class", UNKNOWN_CLASS) };
+            let range = Range {
+                start: Position { line: r.line, character: r.col_start },
+                end: Position { line: r.line, character: r.col_end },
+            };
+            Some(diagnostic(range, severity, code, format!("Unknown CSS {kind} '{}'{maybe_from}", r.name)))
         })
         .collect()
 }
@@ -140,16 +174,12 @@ fn check_dup_tokens(
             if tok_start < i {
                 let tok = &value[tok_start..i];
                 if !tok.is_empty() && !seen.insert(tok.to_string()) {
-                    diags.push(Diagnostic {
-                        range: Range {
-                            start: Position { line: line_num, character: utf16_col(line, from + tok_start) },
-                            end: Position { line: line_num, character: utf16_col(line, from + i) },
-                        },
-                        severity: Some(DiagnosticSeverity::WARNING),
-                        source: Some("css-lens".to_string()),
-                        message: format!("class '{tok}' is already listed in this attribute"),
-                        ..Default::default()
-                    });
+                    let range = Range {
+                        start: Position { line: line_num, character: utf16_col(line, from + tok_start) },
+                        end: Position { line: line_num, character: utf16_col(line, from + i) },
+                    };
+                    let message = format!("class '{tok}' is already listed in this attribute");
+                    diags.push(diagnostic(range, DiagnosticSeverity::WARNING, DUPLICATE_CLASS, message));
                 }
             }
             tok_start = i + 1;
@@ -189,13 +219,13 @@ pub fn diagnostics_for_css_duplicates(class_map: &ClassMap) -> HashMap<String, V
     for ((source_path, selector, _, _), mut lines) in by_shape {
         lines.sort_unstable();
         for line in lines.into_iter().skip(1) {
-            out.entry(source_path.to_string()).or_default().push(Diagnostic {
-                range: line_start(line),
-                severity: Some(DiagnosticSeverity::WARNING),
-                source: Some("css-lens".to_string()),
-                message: format!("'{selector}' is already defined earlier in this file"),
-                ..Default::default()
-            });
+            let message = format!("'{selector}' is already defined earlier in this file");
+            out.entry(source_path.to_string()).or_default().push(diagnostic(
+                line_start(line),
+                DiagnosticSeverity::WARNING,
+                DUPLICATE_SELECTOR,
+                message,
+            ));
         }
     }
 
@@ -218,13 +248,12 @@ pub fn diagnostics_for_unused(class_map: &ClassMap, is_used: impl Fn(&str) -> bo
         let display = display_key(name);
 
         for info in infos {
-            out.entry(info.source_path.clone()).or_default().push(Diagnostic {
-                range: line_start(info.definition_line),
-                severity: Some(DiagnosticSeverity::HINT),
-                source: Some("css-lens".to_string()),
-                message: format!("'{display}' is not used in any HTML file"),
-                ..Default::default()
-            });
+            out.entry(info.source_path.clone()).or_default().push(diagnostic(
+                line_start(info.definition_line),
+                DiagnosticSeverity::HINT,
+                UNUSED_SELECTOR,
+                format!("'{display}' is not used in any HTML file"),
+            ));
         }
     }
 

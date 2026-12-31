@@ -11,6 +11,10 @@ Format: [Semantic Versioning](https://semver.org) — `MAJOR.MINOR.PATCH`
 ## [Unreleased]
 
 ### Added
+- **Diagnostic codes** — every diagnostic carries a stable code
+  (`unknown-class`, `unknown-id`, `duplicate-class`, `duplicate-selector`,
+  `unused-selector`), and quick fixes match on the code instead of the message
+  text or severity
 - **CSS nesting** — rules nested inside style rules (`.card { .title { } }`,
   `&.active`, `> .icon`, and nested `@media`) are indexed, so their classes get
   completions, hover, go-to-definition, and diagnostics; hover shows the
@@ -62,6 +66,16 @@ Format: [Semantic Versioning](https://semver.org) — `MAJOR.MINOR.PATCH`
   the hovered class is scored instead of the first one
 - **Commented-out `@keyframes` and `@import`** — they were indexed and followed
   as if live; comments are now ignored for both
+- **Pages linking stylesheets css-lens cannot read** — with a CDN stylesheet
+  (or a missing or oversized local one) linked alongside local CSS, every class
+  from that stylesheet was an error; unknown classes and IDs on such pages are
+  now hints that name the stylesheet they may come from, and the "Create CSS
+  class" quick fix is still offered
+- **Root-relative stylesheet links** — `href="/css/site.css"` now resolves
+  against the workspace root instead of being ignored
+- **"Remove unused rule" could edit another file** — a rule with the same name
+  on the same line number of another stylesheet could be targeted; only rules in
+  the requesting file are removed now
 
 ## [0.11.0] — 2026-10-23
 
